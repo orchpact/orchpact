@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>登录 __SIGN_IN_LABEL__ · Orchpact</title>
+  <style>
+    :root { color-scheme: light dark }
+    body { font: 16px/1.6 system-ui, sans-serif; margin: 0 }
+    main { max-width: 26rem; margin: 12vh auto 0; padding: 1.25rem }
+    h1 { font-size: 1.625rem }
+    form { display: grid; gap: .75rem }
+    input, button { box-sizing: border-box; min-height: 2.75rem; font: inherit; border: 1px solid; border-radius: .5rem }
+    input { padding: .5rem .75rem }
+    button { padding: .5rem 1rem; width: fit-content; cursor: pointer }
+    :focus-visible { outline: 2px solid Highlight; outline-offset: 3px }
+  </style>
+</head>
+<body>
+  <main>
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="/assets/logo-dark.svg">
+      <img src="/assets/logo.svg" width="130" height="33" alt="Orchpact · 序契">
+    </picture>
+    <h1>登录__SIGN_IN_LABEL__</h1>
+    __SIGN_IN_ERROR__
+    <form method="post" action="/login">
+      <input type="hidden" name="next" value="__RETURN_PATH__">
+      <label for="code">工作空间管理员提供的一次性登录码</label>
+      <input id="code" name="code" type="password" autocomplete="one-time-code" required maxlength="43">
+      <button type="submit">登录</button>
+    </form>
+  </main>
+</body>
+</html>

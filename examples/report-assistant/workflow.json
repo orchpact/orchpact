@@ -1,0 +1,167 @@
+{
+  "format": "orchpact.v1",
+  "application": {"id": "report-assistant", "entry": "report@3"},
+  "budget": {
+    "payer": "instance.original_payer",
+    "scope": "instance_and_descendants",
+    "max_credits": 80
+  },
+  "types": {
+    "Draft": {"record": {"title": "NonemptyText", "body": "NonemptyText"}},
+    "Docx": {"file_media": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"},
+    "TextCandidate": {"tag": "text", "source": "Ref<Draft>", "payload": "NonemptyText"},
+    "WordCandidate": {"tag": "docx", "source": "Ref<Draft>", "payload": "Docx"}
+  },
+  "resources": {
+    "writer": {"kind": "core.text", "effects": ["model.writer"], "usage": "tokens"},
+    "word": {
+      "kind": "plugin",
+      "interface": "document.word.render@1",
+      "inputs": {"title": "NonemptyText", "body": "NonemptyText"},
+      "output": "Docx",
+      "effects": ["plugin.word", "artifact.create"],
+      "usage": "request",
+      "optional": true
+    }
+  },
+  "prompts": {
+    "write": "根据主题和材料撰写标题与正文，材料不足之处标明待核实。",
+    "edit": "仅依据指定的原稿和本次意见修订，保留未涉及的事实，返回标题与正文。"
+  },
+  "review": {
+    "actor": "instance.owner",
+    "subjects": ["TextCandidate", "WordCandidate"],
+    "bind": ["instance_id", "wait_id", "candidate_id", "source_revision", "payload_sha256"],
+    "actions": {
+      "revise": {"label": "要求修改", "fields": {"note": "NonemptyText"}, "via": ["form", "interpreted_text"]},
+      "confirm": {"label": "确认定稿", "fields": {}, "via": ["explicit_confirmation"]}
+    }
+  },
+  "policies": {
+    "owner_confirmed": {
+      "event": "review.confirm",
+      "actor": "instance.owner",
+      "subject": "exact_event_subject",
+      "require_current_candidate": true
+    }
+  },
+  "workflows": {
+    "report@3": {
+      "inputs": {
+        "topic": "NonemptyText",
+        "material": "NonemptyText",
+        "format": {"enum": ["text", "docx"], "default": "text", "requires": {"docx": "word"}}
+      },
+      "output": {
+        "by_input": "format",
+        "cases": {"text": "Accepted<TextCandidate>", "docx": "Accepted<WordCandidate>"}
+      },
+      "effects": {
+        "allow": ["read.args", "read.review_subject", "model.writer", "wait.owner", "accept.owner"],
+        "when": {"format=docx": ["plugin.word", "artifact.create"]}
+      },
+      "entry": "start",
+      "nodes": {
+        "start": {
+          "CALL": {"target": "write@2", "args": {"topic": "$in.topic", "material": "$in.material"}},
+          "next": {"to": "choose", "args": {"draft": "$out"}}
+        },
+        "choose": {
+          "params": {"draft": "Ref<Draft>"},
+          "MATCH": "$in.format",
+          "cases": {
+            "text": {"to": "wait_text", "args": {"draft": "$draft"}},
+            "docx": {"to": "render", "args": {"draft": "$draft"}}
+          }
+        },
+        "wait_text": {
+          "params": {"draft": "Ref<Draft>"},
+          "AWAIT": {
+            "form": "review",
+            "subject": {"type": "TextCandidate", "source": "$draft", "payload": "$draft.body"}
+          },
+          "next": {"to": "route", "args": {"event": "$event"}}
+        },
+        "render": {
+          "params": {"draft": "Ref<Draft>"},
+          "CALL": {"target": "word", "args": {"title": "$draft.title", "body": "$draft.body"}},
+          "next": {"to": "wait_word", "args": {"draft": "$draft", "file": "$out"}}
+        },
+        "wait_word": {
+          "params": {"draft": "Ref<Draft>", "file": "Docx"},
+          "AWAIT": {
+            "form": "review",
+            "subject": {"type": "WordCandidate", "source": "$draft", "payload": "$file"}
+          },
+          "next": {"to": "route", "args": {"event": "$event"}}
+        },
+        "route": {
+          "params": {"event": "Event<review>"},
+          "MATCH": "$event.action",
+          "cases": {
+            "revise": {"to": "rewrite", "args": {"event": "$event"}},
+            "confirm": {"to": "accept", "args": {"event": "$event"}}
+          }
+        },
+        "rewrite": {
+          "params": {"event": "Event<review.revise>"},
+          "CALL": {
+            "target": "revise@2",
+            "args": {"original": "$event.subject.source", "note": "$event.fields.note"}
+          },
+          "next": {"to": "choose", "args": {"draft": "$out"}}
+        },
+        "accept": {
+          "params": {"event": "Event<review.confirm>"},
+          "ACCEPT": {"candidate": "$event.subject", "evidence": "$event", "policy": "owner_confirmed"},
+          "next": {"to": "done", "args": {"result": "$accepted"}}
+        },
+        "done": {
+          "params": {"result": "Accepted<TextCandidate> | Accepted<WordCandidate>"},
+          "RETURN": "$result"
+        }
+      }
+    },
+    "write@2": {
+      "inputs": {"topic": "NonemptyText", "material": "NonemptyText"},
+      "output": "Ref<Draft>",
+      "effects": {"allow": ["read.args", "model.writer"]},
+      "entry": "compose",
+      "nodes": {
+        "compose": {
+          "CALL": {
+            "target": "writer",
+            "prompt": "write",
+            "args": {"topic": "$in.topic", "material": "$in.material"},
+            "result": {"type": "Draft", "store": "revision"}
+          },
+          "next": {"to": "done", "args": {"result": "$out"}}
+        },
+        "done": {"params": {"result": "Ref<Draft>"}, "RETURN": "$result"}
+      }
+    },
+    "revise@2": {
+      "inputs": {"original": "Ref<Draft>", "note": "NonemptyText"},
+      "output": "Ref<Draft>",
+      "effects": {"allow": ["read.args", "model.writer"]},
+      "requires_event": {
+        "form": "review",
+        "action": "revise",
+        "args": {"original": "subject.source", "note": "fields.note"}
+      },
+      "entry": "edit",
+      "nodes": {
+        "edit": {
+          "CALL": {
+            "target": "writer",
+            "prompt": "edit",
+            "args": {"title": "$in.original.title", "body": "$in.original.body", "note": "$in.note"},
+            "result": {"type": "Draft", "store": "revision", "derived_from": "$in.original"}
+          },
+          "next": {"to": "done", "args": {"result": "$out"}}
+        },
+        "done": {"params": {"result": "Ref<Draft>"}, "RETURN": "$result"}
+      }
+    }
+  }
+}

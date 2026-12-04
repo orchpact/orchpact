@@ -1,0 +1,89 @@
+orchflow 1
+
+app doc08-review {
+  entry = recovery@1
+  title = "DOC-08 备份恢复与升级回退"
+  input_labels = { project = "项目名称" }
+}
+
+budget { payer = instance.original_payer scope = instance_and_descendants max_credits = 40 }
+
+type Request { record = { message = NonemptyText } }
+type Material { tag = material source = Ref<Request> payload = NonemptyText }
+type Docx { file_media = "application/vnd.openxmlformats-officedocument.wordprocessingml.document" }
+
+resource writer { kind = core.text effects = [model.writer] usage = tokens }
+resource recovery_word {
+  kind = plugin
+  interface = document.recovery.word@1
+  inputs = { project = NonemptyText material = NonemptyText }
+  output = Docx
+  effects = [plugin.word, artifact.create]
+  usage = request
+}
+
+prompt request = "为指定项目写一段提交 DOC-08 恢复演练材料的说明。请使用者提供演练日期、环境、恢复步骤、实际结果和证据引用。只说明需要补交的材料，不虚构演练记录。"
+
+review {
+  actor = instance.owner
+  subjects = [Material]
+  bind = [instance_id, wait_id, candidate_id, source_revision, payload_sha256]
+  actions = {
+    submit_material = { label = "提交材料" fields = { material = NonemptyText } via = [form] }
+    return_material = { label = "退回补件" fields = { reason = NonemptyText } via = [form] }
+    approve = { label = "通过材料审核" fields = {} via = [explicit_confirmation] }
+  }
+}
+policies {
+  reviewed = { actor = workspace.reviewer event = review.approve
+    subject = exact_event_subject require_current_candidate = true }
+}
+
+flow recovery@1 {
+  inputs = { project = NonemptyText }
+  output = Docx
+  effects = { allow = [read.args, read.review_subject, model.writer, wait.owner, wait.reviewer,
+                        accept.reviewer, plugin.word, artifact.create] }
+  entry = prepare
+
+  node prepare {
+    CALL writer(project = $in.project) prompt request result { type = Request store = revision }
+      -> collect(request = $out)
+  }
+  node collect(request = Ref<Request>) {
+    AWAIT review { type = Material source = $request payload = $request.message }
+      interaction { actor = owner label = "补交恢复演练材料" actions = [submit_material] }
+      -> submitted(event = $event)
+  }
+  node submitted(event = Event<review>) {
+    MATCH $event.action {
+      submit_material -> review_material(request = $event.subject.source, material = $event.fields.material)
+    }
+  }
+  node review_material(request = Ref<Request>, material = NonemptyText) {
+    AWAIT review { type = Material source = $request payload = $material }
+      interaction { actor = reviewer role = recovery_reviewer label = "审核恢复演练材料"
+                    actions = [return_material, approve] }
+      -> decision(event = $event)
+  }
+  node decision(event = Event<review>) {
+    MATCH $event.action {
+      return_material -> resubmit(request = $event.subject.source, reason = $event.fields.reason)
+      approve -> accept(event = $event)
+    }
+  }
+  node resubmit(request = Ref<Request>, reason = NonemptyText) {
+    AWAIT review { type = Material source = $request payload = $reason }
+      interaction { actor = owner label = "按退回意见补件" actions = [submit_material] }
+      -> submitted(event = $event)
+  }
+  node accept(event = Event<review.approve>) {
+    ACCEPT $event.subject evidence $event policy reviewed
+      -> generate(approved = $accepted)
+  }
+  node generate(approved = Accepted<Material>) {
+    CALL recovery_word(project = $in.project, material = $approved.candidate.payload)
+      -> deliver(file = $out)
+  }
+  node deliver(file = Docx) { RETURN $file }
+}

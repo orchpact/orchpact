@@ -1,0 +1,103 @@
+orchflow 1
+
+app meeting-actions {
+  title = "会议行动项提取器"
+  entry = main@1
+  input_labels = { transcript = "会议原文" }
+}
+
+budget {
+  payer = instance.original_payer
+  scope = instance_and_descendants
+  max_credits = 24
+}
+
+type Candidate_Text_items {
+  tag = review_Text_items
+  source = Ref<Text_items>
+  payload = NonemptyText
+}
+
+type OwnerVerdict {
+  enum = [complete, missing]
+}
+
+type Text_items {
+  record = { items = NonemptyText }
+}
+
+resource owners {
+  kind = plugin
+  interface = meeting.owner.check@1
+  inputs = { items = NonemptyText }
+  output = OwnerVerdict
+  effects = [plugin.owners]
+  usage = check
+}
+
+resource writer {
+  kind = core.text
+  effects = [model.writer]
+  usage = tokens
+}
+
+prompt extract = "从会议原文中逐条提取明确约定的行动项，每行写「行动内容｜负责人：姓名」。只有原文明确指派时才填写姓名。缺少负责人时保留行动项并写「待定」。保留所有行动项，不添加标题或解释。若没有行动项，写「无行动项」。"
+
+prompt revision_edit = "对照会议原文、待修订稿和用户本轮补充，修订行动项。每行写「行动内容｜负责人：姓名」，保留未涉及的行动项。没有明确指派的负责人仍写「待定」，不得猜测。若原文和补充均无行动项，写「无行动项」。"
+
+review {
+  actor = instance.owner
+  subjects = [Candidate_Text_items]
+  bind = [instance_id, wait_id, candidate_id, source_revision, payload_sha256]
+  actions = { revise = { fields = { note = NonemptyText }, label = "提交修订", via = [form] } }
+}
+
+policies {}
+
+flow main@1 {
+  inputs = { transcript = NonemptyText }
+  output = NonemptyText
+  effects = {
+    allow = [read.args, model.writer, plugin.owners, wait.owner, read.review_subject]
+  }
+  entry = extract
+
+  node extract {
+    CALL writer(input = $in.transcript) prompt extract
+      result { store = revision, type = Text_items }
+      -> check(source = $out)
+  }
+
+  node check(source = Ref<Text_items>) {
+    CALL owners(items = $source.items)
+      -> check_match(source = $source, verdict = $out)
+  }
+
+  node check_match(source = Ref<Text_items>, verdict = OwnerVerdict) {
+    MATCH $verdict {
+      complete -> result(value = $source.items)
+      missing -> revision(source = $source)
+    }
+  }
+
+  node result(value = NonemptyText) {
+    RETURN $value
+  }
+
+  node revision(source = Ref<Text_items>) {
+    AWAIT review { payload = $source.items, source = $source, type = Candidate_Text_items }
+      -> revision_action(event = $event)
+  }
+
+  node revision_action(event = Event<review>) {
+    MATCH $event.action {
+      revise -> revision_edit(event = $event)
+    }
+  }
+
+  node revision_edit(event = Event<review.revise>) {
+    CALL writer(note = $event.fields.note, original = $event.subject.payload, transcript = $in.transcript) prompt revision_edit
+      result { derived_from = $event.subject.source, store = revision, type = Text_items }
+      -> check(source = $out)
+  }
+}

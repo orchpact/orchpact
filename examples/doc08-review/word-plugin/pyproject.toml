@@ -1,0 +1,13 @@
+[project]
+name = "orchpact-doc08-word"
+version = "1.0.0"
+description = "Render the DOC-08 project template with approved recovery exercise evidence"
+requires-python = ">=3.11"
+dependencies = ["orchpact>=0.1.0.dev0,<0.2"]
+
+[project.entry-points."orchpact.plugins"]
+doc08-word = "orchpact_doc08_word:provide"
+
+[build-system]
+requires = ["uv_build>=0.13.6,<0.14"]
+build-backend = "uv_build"

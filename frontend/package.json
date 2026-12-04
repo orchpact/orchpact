@@ -1,0 +1,33 @@
+{
+  "name": "orchpact-v1-canvas",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "check": "node build.mjs --check",
+    "test": "node --test test/*.test.mjs",
+    "test:browser": "node test/browser.mjs",
+    "test:plugins": "node test/browser-plugins.mjs",
+    "test:releases": "node test/browser-releases.mjs",
+    "test:parser": "node test/browser-parser.mjs",
+    "test:model": "node test/browser-model.mjs",
+    "test:history": "node test/browser-history.mjs",
+    "test:trial-publish": "node test/browser-history.mjs --publish",
+    "test:meeting": "node test/browser-meeting.mjs"
+  },
+  "dependencies": {
+    "@xyflow/react": "12.12.1",
+    "class-variance-authority": "0.7.1",
+    "clsx": "2.1.1",
+    "lucide-react": "0.577.0",
+    "radix-ui": "1.8.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "tailwind-merge": "3.7.1"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "playwright": "1.65.1"
+  }
+}

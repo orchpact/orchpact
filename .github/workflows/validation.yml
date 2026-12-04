@@ -1,0 +1,50 @@
+name: V1 validation
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  offline-acceptance:
+    runs-on: ubuntu-24.04
+    env:
+      ORCHPACT_REQUIRE_POSTGRES: '1'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: '0.13.6'
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install PostgreSQL test binaries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql libpq-dev
+          pg_config --bindir >> "$GITHUB_PATH"
+          echo "ORCHPACT_PG_BIN=$(pg_config --bindir)" >> "$GITHUB_ENV"
+      - run: uv sync --frozen
+      - run: uv build --offline --wheel
+      - name: Install and check the frontend
+        working-directory: frontend
+        run: |
+          npm ci --no-fund --no-audit
+          npm test
+          npm run check
+      - run: npx playwright install --with-deps chromium
+        working-directory: frontend
+      - name: Run offline Python suite and recovery drill
+        run: uv run --offline --frozen python -m unittest discover -s tests -p 'test_*.py'
+      - name: Run meeting and DOC-08 browser acceptance
+        run: |
+          uv run --offline --frozen python tests/meeting_browser.py
+          uv run --offline --frozen python tests/intervention_browser.py

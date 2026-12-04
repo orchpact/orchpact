@@ -1,0 +1,178 @@
+orchflow 1
+
+app report-assistant {
+  entry = report@3
+}
+
+budget {
+  payer = instance.original_payer
+  scope = instance_and_descendants
+  max_credits = 80
+}
+
+type Docx {
+  file_media = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+}
+
+type Draft {
+  record = { body = NonemptyText, title = NonemptyText }
+}
+
+type TextCandidate {
+  tag = text
+  source = Ref<Draft>
+  payload = NonemptyText
+}
+
+type WordCandidate {
+  tag = docx
+  source = Ref<Draft>
+  payload = Docx
+}
+
+resource word {
+  kind = plugin
+  interface = document.word.render@1
+  inputs = { body = NonemptyText, title = NonemptyText }
+  output = Docx
+  effects = [plugin.word, artifact.create]
+  usage = request
+  optional = true
+}
+
+resource writer {
+  kind = core.text
+  effects = [model.writer]
+  usage = tokens
+}
+
+prompt edit = "仅依据指定的原稿和本次意见修订，保留未涉及的事实，返回标题与正文。"
+
+prompt write = "根据主题和材料撰写标题与正文，材料不足之处标明待核实。"
+
+review {
+  actor = instance.owner
+  subjects = [TextCandidate, WordCandidate]
+  bind = [instance_id, wait_id, candidate_id, source_revision, payload_sha256]
+  actions = {
+    confirm = { fields = {}, label = "确认定稿", via = [explicit_confirmation] }
+    revise = {
+      fields = { note = NonemptyText }
+      label = "要求修改"
+      via = [form, interpreted_text]
+    }
+  }
+}
+
+policies {
+  owner_confirmed = {
+    actor = instance.owner
+    event = review.confirm
+    require_current_candidate = true
+    subject = exact_event_subject
+  }
+}
+
+flow report@3 {
+  inputs = {
+    format = { default = text, enum = [text, docx], requires = { docx = word } }
+    material = NonemptyText
+    topic = NonemptyText
+  }
+  output = {
+    by_input = format
+    cases = { docx = Accepted<WordCandidate>, text = Accepted<TextCandidate> }
+  }
+  effects = {
+    allow = [read.args, read.review_subject, model.writer, wait.owner, accept.owner]
+    when = { "format=docx" = [plugin.word, artifact.create] }
+  }
+  entry = start
+
+  node start {
+    CALL write@2(material = $in.material, topic = $in.topic)
+      -> choose(draft = $out)
+  }
+
+  node choose(draft = Ref<Draft>) {
+    MATCH $in.format {
+      docx -> render(draft = $draft)
+      text -> wait_text(draft = $draft)
+    }
+  }
+
+  node render(draft = Ref<Draft>) {
+    CALL word(body = $draft.body, title = $draft.title)
+      -> wait_word(draft = $draft, file = $out)
+  }
+
+  node wait_text(draft = Ref<Draft>) {
+    AWAIT review { payload = $draft.body, source = $draft, type = TextCandidate }
+      -> route(event = $event)
+  }
+
+  node wait_word(draft = Ref<Draft>, file = Docx) {
+    AWAIT review { payload = $file, source = $draft, type = WordCandidate }
+      -> route(event = $event)
+  }
+
+  node route(event = Event<review>) {
+    MATCH $event.action {
+      confirm -> accept(event = $event)
+      revise -> rewrite(event = $event)
+    }
+  }
+
+  node accept(event = Event<review.confirm>) {
+    ACCEPT $event.subject evidence $event policy owner_confirmed
+      -> done(result = $accepted)
+  }
+
+  node rewrite(event = Event<review.revise>) {
+    CALL revise@2(note = $event.fields.note, original = $event.subject.source)
+      -> choose(draft = $out)
+  }
+
+  node done(result = "Accepted<TextCandidate> | Accepted<WordCandidate>") {
+    RETURN $result
+  }
+}
+
+flow revise@2 {
+  inputs = { note = NonemptyText, original = Ref<Draft> }
+  output = Ref<Draft>
+  effects = { allow = [read.args, model.writer] }
+  requires_event = {
+    action = revise
+    args = { note = fields.note, original = subject.source }
+    form = review
+  }
+  entry = edit
+
+  node edit {
+    CALL writer(body = $in.original.body, note = $in.note, title = $in.original.title) prompt edit
+      result { derived_from = $in.original, store = revision, type = Draft }
+      -> done(result = $out)
+  }
+
+  node done(result = Ref<Draft>) {
+    RETURN $result
+  }
+}
+
+flow write@2 {
+  inputs = { material = NonemptyText, topic = NonemptyText }
+  output = Ref<Draft>
+  effects = { allow = [read.args, model.writer] }
+  entry = compose
+
+  node compose {
+    CALL writer(material = $in.material, topic = $in.topic) prompt write
+      result { store = revision, type = Draft }
+      -> done(result = $out)
+  }
+
+  node done(result = Ref<Draft>) {
+    RETURN $result
+  }
+}

@@ -1,0 +1,226 @@
+{
+  "format": "orchpact.v1",
+  "application": {
+    "id": "meeting-actions",
+    "entry": "main@1",
+    "title": "会议行动项提取器",
+    "input_labels": {
+      "transcript": "会议原文"
+    }
+  },
+  "budget": {
+    "payer": "instance.original_payer",
+    "scope": "instance_and_descendants",
+    "max_credits": 24
+  },
+  "resources": {
+    "writer": {
+      "kind": "core.text",
+      "effects": [
+        "model.writer"
+      ],
+      "usage": "tokens"
+    },
+    "owners": {
+      "kind": "plugin",
+      "interface": "meeting.owner.check@1",
+      "inputs": {
+        "items": "NonemptyText"
+      },
+      "output": "OwnerVerdict",
+      "effects": [
+        "plugin.owners"
+      ],
+      "usage": "check"
+    }
+  },
+  "types": {
+    "Text_items": {
+      "record": {
+        "items": "NonemptyText"
+      }
+    },
+    "OwnerVerdict": {
+      "enum": [
+        "complete",
+        "missing"
+      ]
+    },
+    "Candidate_Text_items": {
+      "tag": "review_Text_items",
+      "source": "Ref<Text_items>",
+      "payload": "NonemptyText"
+    }
+  },
+  "prompts": {
+    "extract": "从会议原文中逐条提取明确约定的行动项，每行写「行动内容｜负责人：姓名」。只有原文明确指派时才填写姓名。缺少负责人时保留行动项并写「待定」。保留所有行动项，不添加标题或解释。若没有行动项，写「无行动项」。",
+    "revision_edit": "对照会议原文、待修订稿和用户本轮补充，修订行动项。每行写「行动内容｜负责人：姓名」，保留未涉及的行动项。没有明确指派的负责人仍写「待定」，不得猜测。若原文和补充均无行动项，写「无行动项」。"
+  },
+  "workflows": {
+    "main@1": {
+      "inputs": {
+        "transcript": "NonemptyText"
+      },
+      "output": "NonemptyText",
+      "effects": {
+        "allow": [
+          "read.args",
+          "model.writer",
+          "plugin.owners",
+          "wait.owner",
+          "read.review_subject"
+        ]
+      },
+      "entry": "extract",
+      "nodes": {
+        "extract": {
+          "CALL": {
+            "target": "writer",
+            "args": {
+              "input": "$in.transcript"
+            },
+            "prompt": "extract",
+            "result": {
+              "type": "Text_items",
+              "store": "revision"
+            }
+          },
+          "next": {
+            "to": "check",
+            "args": {
+              "source": "$out"
+            }
+          }
+        },
+        "check": {
+          "params": {
+            "source": "Ref<Text_items>"
+          },
+          "CALL": {
+            "target": "owners",
+            "args": {
+              "items": "$source.items"
+            }
+          },
+          "next": {
+            "to": "check_match",
+            "args": {
+              "source": "$source",
+              "verdict": "$out"
+            }
+          }
+        },
+        "check_match": {
+          "params": {
+            "source": "Ref<Text_items>",
+            "verdict": "OwnerVerdict"
+          },
+          "MATCH": "$verdict",
+          "cases": {
+            "complete": {
+              "to": "result",
+              "args": {
+                "value": "$source.items"
+              }
+            },
+            "missing": {
+              "to": "revision",
+              "args": {
+                "source": "$source"
+              }
+            }
+          }
+        },
+        "result": {
+          "params": {
+            "value": "NonemptyText"
+          },
+          "RETURN": "$value"
+        },
+        "revision": {
+          "params": {
+            "source": "Ref<Text_items>"
+          },
+          "AWAIT": {
+            "form": "review",
+            "subject": {
+              "type": "Candidate_Text_items",
+              "source": "$source",
+              "payload": "$source.items"
+            }
+          },
+          "next": {
+            "to": "revision_action",
+            "args": {
+              "event": "$event"
+            }
+          }
+        },
+        "revision_action": {
+          "params": {
+            "event": "Event<review>"
+          },
+          "MATCH": "$event.action",
+          "cases": {
+            "revise": {
+              "to": "revision_edit",
+              "args": {
+                "event": "$event"
+              }
+            }
+          }
+        },
+        "revision_edit": {
+          "params": {
+            "event": "Event<review.revise>"
+          },
+          "CALL": {
+            "target": "writer",
+            "prompt": "revision_edit",
+            "args": {
+              "transcript": "$in.transcript",
+              "original": "$event.subject.payload",
+              "note": "$event.fields.note"
+            },
+            "result": {
+              "type": "Text_items",
+              "store": "revision",
+              "derived_from": "$event.subject.source"
+            }
+          },
+          "next": {
+            "to": "check",
+            "args": {
+              "source": "$out"
+            }
+          }
+        }
+      }
+    }
+  },
+  "review": {
+    "actor": "instance.owner",
+    "subjects": [
+      "Candidate_Text_items"
+    ],
+    "bind": [
+      "instance_id",
+      "wait_id",
+      "candidate_id",
+      "source_revision",
+      "payload_sha256"
+    ],
+    "actions": {
+      "revise": {
+        "label": "提交修订",
+        "fields": {
+          "note": "NonemptyText"
+        },
+        "via": [
+          "form"
+        ]
+      }
+    }
+  },
+  "policies": {}
+}

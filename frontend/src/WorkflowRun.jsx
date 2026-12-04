@@ -1,0 +1,164 @@
+import { useId, useRef, useState } from 'react';
+import { ArrowRight, CircleAlert, LoaderCircle } from 'lucide-react';
+import { Act, api, download } from './shared.jsx';
+import { sendCommand, sendStart } from './commandKey.mjs';
+import { encodeFields, fieldSpec, fieldValue, maxFileBytes, reusableFields } from './workflowFields.mjs';
+import './workflow-run.css';
+
+function FileField({ label, media, update }) {
+  const id = useId();
+  const hint = id + '-hint';
+  return <div className="workflow-field">
+    <label htmlFor={id}>{label}</label>
+    <input id={id} type="file" aria-describedby={hint} accept={media} required onChange={e => {
+      const input = e.currentTarget;
+      const file = input.files[0];
+      input.setCustomValidity(file && (!file.size || file.size > maxFileBytes)
+        ? '请选择非空文件，大小最多 8 MiB。' : '');
+      update(file ?? null);
+    }} />
+    <small id={hint}>{media} · 最多 8 MiB</small>
+  </div>;
+}
+
+function ScalarField({ label, required, choices, value, update }) {
+  const id = useId();
+  return <div className="workflow-field">
+    <label htmlFor={id}>{label}</label>
+    {choices ? <select id={id} value={value} onChange={e => update(e.target.value)}>
+      {choices.map(choice => <option key={choice}>{choice}</option>)}
+    </select> : <textarea id={id} rows={4} value={value} required={required}
+      onChange={e => {
+        const input = e.currentTarget;
+        input.setCustomValidity(required && input.value && !input.value.trim() ? '请输入非空文本。' : '');
+        update(input.value);
+      }} />}
+  </div>;
+}
+
+function Fields({ specs, types = {}, labels = {}, values, setValues }) {
+  return Object.entries(specs).map(([name, declaration]) => {
+    const spec = fieldSpec(declaration, types);
+    const value = fieldValue(values, name, spec);
+    const label = Object.hasOwn(labels, name) ? labels[name] : name;
+    const update = next => setValues({ ...values, [name]: next });
+    if (spec.record) {
+      return <fieldset key={name} className="workflow-record"><legend>{label}</legend>
+        <Fields specs={spec.record} types={types} values={value || {}} setValues={update} />
+      </fieldset>;
+    }
+    if (spec.file_media) return <FileField key={name} label={label} media={spec.file_media} update={update} />;
+    return <ScalarField key={name} label={label} required={declaration === 'NonemptyText'}
+      choices={spec.enum} value={value} update={update} />;
+  });
+}
+
+function WorkflowAction({ name, action, pending, invoke, onEdit }) {
+  const [values, setValues] = useState({});
+  const labels = Object.keys(action.fields).length === 1 ? { [Object.keys(action.fields)[0]]: action.label } : {};
+  return <form onSubmit={e => {
+    e.preventDefault();
+    const fields = Object.fromEntries(Object.keys(action.fields).map(key => [key, fieldValue(values, key, {})]));
+    invoke(name, action, fields);
+  }}>
+    <fieldset disabled={pending}>
+      <Fields specs={action.fields} labels={labels} values={values} setValues={next => {
+        setValues(next);
+        onEdit();
+      }} />
+      <Act className="primary" type="submit" disabled={pending}>{action.label}</Act>
+    </fieldset>
+  </form>;
+}
+
+// Commands and their idempotency keys are scoped to the exact author app or public release.
+export default function WorkflowRun({ endpoint, tokenScope, inputs, types = {}, labels, actions, trial, initial, initialInputs, onRun, onBusy }) {
+  const [values, setValues] = useState(() => reusableFields(inputs, types, initialInputs));
+  const [view, setView] = useState(initial);
+  const [error, setError] = useState('');
+  const [pending, setPending] = useState(false);
+  const [invalidStart, setInvalidStart] = useState(null);
+  const [retryAction, setRetryAction] = useState(null);
+  const flight = useRef(false);
+  async function submit(operation, isStart = false, actionAttempt = null) {
+    if (flight.current) return;
+    flight.current = true;
+    setPending(true);
+    onBusy?.(true);
+    setError('');
+    try {
+      const response = await operation();
+      setView(response);
+      setInvalidStart(null);
+      setRetryAction(null);
+      onRun?.(response);
+    } catch (e) {
+      if (isStart && e.details?.code === 'model_response_invalid') setInvalidStart(e);
+      if (actionAttempt && e.details?.failed_call_id) {
+        setRetryAction({ ...actionAttempt, body: { ...actionAttempt.body, retry_failed: e.details.failed_call_id } });
+      }
+      setError(e.message);
+    } finally {
+      flight.current = false;
+      setPending(false);
+      onBusy?.(false);
+    }
+  }
+  function start(e) {
+    e.preventDefault();
+    const path = endpoint + '/runs';
+    submit(async () => {
+      const data = { ...trial, inputs: await encodeFields(inputs, types, values) };
+      return sendStart(path, data, body => api(path, body, tokenScope), invalidStart);
+    }, true);
+  }
+  function act(name, action, fields) {
+    const suffix = action.via.includes('explicit_confirmation') && !action.via.includes('form') ? '/confirm' : '/actions';
+    const path = endpoint + '/runs/' + encodeURIComponent(view.run_id) + suffix;
+    setRetryAction(null);
+    sendAction({ path, label: action.label, body: { kind: name, fields, binding: view.binding } });
+  }
+  function sendAction(attempt) {
+    submit(() => sendCommand(attempt.path, attempt.body, body => api(attempt.path, body, tokenScope)), false, attempt);
+  }
+  const payload = view?.candidate?.payload ?? view?.result;
+  const file = typeof payload?.data === 'string' && typeof payload.media_type === 'string';
+  const word = file && payload.media_type === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  function saveFile() {
+    const bytes = Uint8Array.from(atob(payload.data), ch => ch.charCodeAt(0));
+    download(new Blob([bytes], { type: payload.media_type }), view.run_id + (word ? '.docx' : '.bin'));
+  }
+  const output = file ? null : typeof payload === 'string' ? payload : JSON.stringify(payload, null, 2);
+  const permitted = view?.can_act === false || !view?.binding ? [] :
+    Object.entries(view.actions ?? actions ?? {}).filter(([name]) => !view.interaction || view.interaction.actions.includes(name));
+  return <div className="workflow-run">
+    {!view ? <form onSubmit={start} onChange={() => { setInvalidStart(null); setError(''); }}>
+      <fieldset disabled={pending}>
+        <Fields specs={inputs} types={types} labels={labels} values={values} setValues={setValues} />
+        <Act className="primary" type="submit" disabled={pending}>
+          {pending ? <LoaderCircle className="spin" size={16}/> : <ArrowRight size={16}/>}
+          {invalidStart ? '重新生成（可能计费）' : '开始运行'}
+        </Act>
+      </fieldset>
+    </form> : <>
+      <section className="workflow-result" aria-label={view.status === 'waiting' ? '待修订内容' : '运行结果'}>
+        <h3>{view.status === 'waiting' ? (view.interaction?.label || '待处理内容') : '运行结果'}</h3>
+        {view.can_act === false && view.status === 'waiting' && <p role="status">已进入独立审核员的待办。处理后可刷新查看进度。</p>}
+        {file ? <>
+          {view.preview_paragraphs?.length > 0 && <pre>{view.preview_paragraphs.join('\n')}</pre>}
+          <Act onClick={saveFile}>{word ? '下载 Word' : '下载文件'}</Act>
+        </> : output !== undefined && <pre>{output}</pre>}
+        {tokenScope === 'app' && view.can_act === false && view.status === 'waiting' &&
+          <Act onClick={() => window.location.reload()}>刷新进度</Act>}
+      </section>
+      {view.status === 'waiting' && permitted.map(([name, action]) =>
+        <WorkflowAction key={view.binding.wait_id + '/' + name} name={name} action={action} pending={pending}
+          invoke={act} onEdit={() => setRetryAction(null)} />
+      )}
+    </>}
+    {error && <p className="workflow-error" role="alert"><CircleAlert size={15}/>{error}</p>}
+    {retryAction && <Act type="button" disabled={pending} onClick={() => sendAction(retryAction)}>
+      重试「{retryAction.label}」（可能计费）
+    </Act>}
+  </div>;
+}
