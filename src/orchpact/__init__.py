@@ -1,1 +1,1 @@
-"""Orchpact V1: trusted Agent workflows."""
+"""Orchpact: trusted Agent workflows."""

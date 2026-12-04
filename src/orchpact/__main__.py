@@ -50,7 +50,7 @@ def write_new(path, text):
 def main(argv=None):
     parser = argparse.ArgumentParser(prog='python -m orchpact')
     commands = parser.add_subparsers(dest='command', required=True)
-    compiler = commands.add_parser('compile', help='compile a V1 workflow to JSON on stdout')
+    compiler = commands.add_parser('compile', help='compile an Orchpact workflow to JSON on stdout')
     compiler.add_argument('definition', type=Path)
     for operation, description in [
         ('export', 'export a validated JSON workflow to a new .orchflow file'),

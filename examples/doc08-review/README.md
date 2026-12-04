@@ -4,7 +4,7 @@
 
 ## 准备和发布
 
-在 V1 仓库根目录执行。先按仓库首页的说明准备专用演示 PostgreSQL，设置 `ORCHPACT_DEMO_DATABASE_URL`，并在工作空间里配置文本模型。
+在 Orchpact 仓库根目录执行。先按仓库首页的说明准备专用演示 PostgreSQL，设置 `ORCHPACT_DEMO_DATABASE_URL`，并在工作空间里配置文本模型。
 
 ```sh
 uv sync --frozen

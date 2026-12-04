@@ -1,4 +1,4 @@
-# V1 HTTP 接口
+# Orchpact HTTP 接口
 
 这里记录当前本机画布和共享宿主使用的 HTTP 接口，供集成及排查请求。客户端按实际部署版本验证这些行为。读者接口固定到应用发布版 `/api/apps/{app}/v/{version}`。作者接口使用当前宿主的工作空间，内置应用前缀为 `/api`，作者自己的草稿前缀为 `/api/applications/{app}`。路径中的版本是发布记录里的正整数，`run` 是服务器返回的 UUID。工作流源格式另见 [OrchFlow 1](../spec/orchflow-v1.md)。
 
