@@ -10,6 +10,6 @@
 ORCHPACT_REQUIRE_POSTGRES=1 uv run --frozen python -m unittest discover -s tests -p 'test_*.py'
 ```
 
-修改画布源码后，在 `frontend/` 执行 `npm ci`、`npm test`、`npm run build` 和 `npm run check`，将相应构建产物随源码一起提交。浏览器验收和插件测试使用一次性数据库及合成输入。[完整验收命令](README.md#运行验收)
+修改画布源码后，在 `frontend/` 执行 `npm ci`、`npm test`、`npm run build` 和 `npm run check`，将相应构建产物随源码一起提交。浏览器验收和插件测试使用一次性数据库及合成输入。[开发与验收](https://orchpact.github.io/docs/development/)
 
 提交使用 Conventional Commits。保留第三方许可说明，确保凭据、用户内容、上传和运行状态留在版本控制之外。安全问题请使用[安全报告渠道](SECURITY.md)。
