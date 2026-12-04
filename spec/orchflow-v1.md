@@ -141,6 +141,8 @@ node inspect(draft = Ref<Draft>) {
 
 进入等待点时，执行器保存编译指令中的处理人契约、候选、来源版本和内容摘要。提交动作时服务端验证身份、动作、字段与提交渠道，并且逐项核对 `instance_id`、`wait_id`、`candidate_id`、`source_revision`、`payload_sha256`。退回后再次补交会经过新的等待点，之前的审核事件不能处理新的稿件。工作流读取 `$event.fields` 可以把退回理由带给发起人，或把新材料交给下一个节点。
 
+浏览器 HTTP 支持 `form` 和 `explicit_confirmation`，从相应动作路径确定渠道。若声明 `interpreted_text`，由宿主提供该渠道的交互和身份。运行时对入口文本、枚举、记录和文件各有独立的值校验，文件通过 MIME 类型和 Base64 内容传递。 [V1 HTTP 接口](../docs/http-api.md)
+
 若需要把独立审核生成的显式确认作为正式接收凭证，`ACCEPT` 的策略应声明 `actor = workspace.reviewer` 并引用该确认动作，流程须允许 `accept.reviewer`。发起人确认对应 `instance.owner` 与 `accept.owner`。两种策略都要求确认与当前候选完全绑定。`Accepted<T>` 的只读字段 `candidate` 为已接收的候选，后继可以用 `$approved.candidate.payload` 直接将审核通过的内容交给插件，这项读取需要 `read.review_subject`。
 
 ## 导入、导出与诊断
@@ -160,6 +162,8 @@ uv run --frozen python -m orchpact compile meeting.orchflow
 ```
 
 ## 独立 App 的文件打开契约
+
+以下约定供实现独立 App 时使用。当前 V1 提供 CLI 解析与编译、Web 画布导入，以及宿主发布页打开。
 
 | 用户动作 | App 负责的行为 |
 | --- | --- |

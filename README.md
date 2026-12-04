@@ -8,6 +8,10 @@ Orchpact 是一个可自托管的可信 Agent 工作流项目。编译器生成�
 
 [DOC-08 补件与独立审核](examples/doc08-review/README.md) 展示如何在画布指定补件人、审核角色与处理动作。发起人在应用页提交材料，独立审核员从待办退回或批准，工作流将获准的材料送入 Word 模板。
 
+[首次交付教程](https://orchpact.github.io/docs/v1/)从安装开始，带你启动本机画布、发布报告助手并确认稿件。团队使用 `python -m orchpact serve`，在两个 HTTPS 入口分别登录，运维用 CLI 管理成员、审核岗位、会话和工作空间累计模型额度。
+
+[共享工作空间部署](docs/shared-host.md) · [HTTP 接口](docs/http-api.md) · [执行架构](docs/architecture.md) · [OrchFlow 1 文件规范](spec/orchflow-v1.md) · [参与贡献](CONTRIBUTING.md) · [安全报告](SECURITY.md)
+
 ## 交换工作流文件
 
 OrchFlow 1 使用 `.orchflow` 扩展名。一个 UTF-8 文件保存入口、全部子流程、提示词、插件契约、审核策略和端口连线。导出和导入共用现有编译器，离线即可校验。可直接查看[会议行动项提取器](examples/meeting-actions/meeting-actions.orchflow)、[报告助手](examples/report-assistant/report-assistant.orchflow)和[文件规范与独立 App 打开契约](spec/orchflow-v1.md)。
@@ -148,19 +152,19 @@ uv run --frozen python -m orchpact model-calls reconcile --workspace "$workspace
 - `not-executed` 和 `rejected` 要有供应商确证未计费。这两种结果释放预留额度。
 - `invalid-response` 用于已核实且确实无法按原输出契约使用的供应商响应。它保留预留额度。登记失败回执时填写对应的 `--outcome` 和凭据。登记后可在仍开放的人工等待处选取其他允许的动作，例如确认原稿。
 
-仍需执行原动作时，先重发原命令以取回明确失败。通用工作流页面会提供明确的重试按钮。API 客户端沿用原候选、动作、字段和渠道，使用新的 `request_key`，并将失败响应中的 `failed_call_id` 作为 `retry_failed` 提交。上次尝试中已成功的模型步骤复用原回执。新调用可能计费，继续受原实例和原付款工作空间的预算约束。
+仍需执行原动作时，先重发原命令以取回明确失败。通用工作流页面会提供明确的重试按钮，报告专用页面的修改动作通过 HTTP API 重试。客户端沿用原候选、动作、字段和渠道，使用新的 `request_key`，并将失败响应中的 `failed_call_id` 作为 `retry_failed` 提交。上次尝试中已成功的模型步骤复用原回执。新调用可能计费，继续受原实例和原付款工作空间的预算约束。重试与角色授权仍按原候选及处理人检查。 [HTTP 接口](docs/http-api.md#候选操作渠道和请求键)
 
 回执重复登记必须与原证据和终态完全一致。对账不会发送供应商请求。回执使用供应商标识或核查工单号，结果文件保存在宿主私有目录。
 
 ## 运行验收
 
-本机有 `initdb` 和 `pg_ctl` 时，以下命令启动临时 PostgreSQL 集群。可用 `ORCHPACT_PG_BIN` 显式指定二进制目录。测试结束时关闭集群。
+本机有 `initdb` 和 `pg_ctl` 时，以下命令启动临时 PostgreSQL 集群。可用 `ORCHPACT_PG_BIN` 显式指定服务端二进制目录。配对恢复测试还会从 `PATH` 查找 `pg_dump` 和 `pg_restore`，使用同一套 PostgreSQL 工具最方便。测试结束时关闭集群。
 
 ```sh
 ORCHPACT_REQUIRE_POSTGRES=1 uv run --frozen python -m unittest discover -s tests -p 'test_*.py'
 ```
 
-也可以使用本机已缓存的 PostgreSQL 18 Docker 镜像。测试通过回环地址上的随机端口连接专用容器，结束后移除容器。
+也可以使用本机已缓存的 PostgreSQL 18 Docker 镜像。测试通过回环地址上的随机端口连接专用容器，结束后移除容器。配对恢复测试仍由本机执行，需要在 `PATH` 中安装可用于该服务端的 `pg_dump` 和 `pg_restore`。
 
 ```sh
 ORCHPACT_TEST_PG_IMAGE=postgres:18-bookworm ORCHPACT_REQUIRE_POSTGRES=1 \
@@ -222,14 +226,14 @@ uv run --frozen python examples/report-assistant/canvas.py --temporary-postgres 
 
 ### 配对备份与恢复演练
 
-使用不低于服务端主版本的 `pg_dump` 和 `pg_restore`。先把流量从源服务移开并等候请求结束，再备份。通过 libpq 的 `PGSERVICE`、私有 `PGSERVICEFILE` 和 `PGPASSFILE` 选择数据库，或设置 `PGHOST`、`PGPORT`、`PGUSER`、`PGDATABASE` 和私有 `PGPASSFILE`。备份目录须是仓库外的新目录。命令以同一个 PostgreSQL 快照导出数据库和所有版本引用的模型密钥，并写入用于检查配对的摘要。
+使用不低于服务端主版本的 `pg_dump` 和 `pg_restore`，确保它们在 `PATH` 中。先把流量从源服务移开并确认正在处理的请求已结束，再备份。通过 libpq 的 `PGSERVICE`、私有 `PGSERVICEFILE` 和 `PGPASSFILE` 选择数据库，或设置 `PGHOST`、`PGPORT`、`PGUSER`、`PGDATABASE` 和私有 `PGPASSFILE`。以持有源密钥文件的服务账户执行，备份目录须是仓库外的新目录。命令以同一个 PostgreSQL 快照导出数据库和所有版本引用的模型密钥，并写入用于检查配对的摘要。
 
 ```sh
 PGSERVICE=orchpact-source uv run --frozen python -m orchpact.recovery backup \
   /private/backups/orchpact-001 --model-secrets /srv/orchpact/model-secrets
 ```
 
-在隔离环境准备空库和新的密钥路径，再恢复配对备份。恢复命令检查摘要和空库条件，使用单事务导入。备份和恢复后的目录含密钥和用户数据，访问权限应与源实例相当。另行保管宿主配置、已安装的插件版本和反向代理设置。
+在隔离环境准备空库和新的密钥路径，再恢复配对备份。恢复命令检查摘要和空库条件，使用单事务导入，恢复后的文件由执行恢复的账户持有。备份和恢复后的目录含密钥和用户数据，访问权限应与源实例相当。另行保管宿主配置、已安装的插件版本和反向代理设置，并在目标环境另行配置 PostgreSQL 角色和授权。
 
 ```sh
 PGSERVICE=orchpact-restore uv run --frozen python -m orchpact.recovery restore \
@@ -238,6 +242,8 @@ PGSERVICE=orchpact-restore uv run --frozen python -m orchpact.recovery restore \
 
 验证恢复库中的发布版本、待审候选和回执，再以恢复的密钥目录启动宿主。切换真实流量前，核对备份点之后已派发的付费调用、成员和角色变更。共享宿主可用 `host sessions revoke-all --workspace <工作空间>` 撤回该空间从备份恢复的会话与登录码，再为核实后的成员发放新码。恢复命令报错时保留目标密钥目录供核对，确认数据库状态后换用另一套空库和路径演练。CI 用本地模型替身实际备份并恢复待审报告，验证旧模型绑定和已存请求回执仍可用。
 
+配对备份恢复到数据库快照时点。对账命令只能处理恢复库仍保存的调用记录。若备份点之后的命令与回执已经丢失，原请求键在恢复库可能被识别为新命令。启用付费流量前，先从源数据库、保留的数据库日志或供应商记录核实其状态，避免自动重放无法核实的旧命令。备份恢复演练使用当前 V1 数据布局。维护旧数据库时，应先在隔离副本验证具体版本、发布快照、待审记录、账号归属和回执，再安排切换。
+
 ## 发布并打开报告助手
 
 1. 在画布中点击「编译校验」，再打开「应用发布」并点击「发布当前版本」。第一次发布得到 v1。每个版本都有可以直接打开或收藏的应用链接，例如 `/apps/report-assistant/v/1`。
@@ -245,7 +251,7 @@ PGSERVICE=orchpact-restore uv run --frozen python -m orchpact.recovery restore \
 3. 阅读预览，填写修改意见后点击「提交修改」以生成新稿。点击「确认交付」会验收当前展示的稿件。可以下载预览和交付文件。出稿后地址中包含 `?run=…`，在同一浏览器中收藏该地址，稍后即可继续审阅。启动新报告请使用版本链接或「新建报告」。
 4. 发布记录保存完整编译指令表。发布当前画布时，服务器重新编译并核对摘要。从试运行历史确认发布时，服务器核对作者、工作空间、应用、试运行编号和快照摘要，直接采用该次试运行保存的程序。两种入口发布同一份程序都会返回同一版本。旧链接继续运行该版程序，已启动实例继续使用自己的指令和资源快照。
 
-画布和用户应用仅监听本机，使用不同端口。画布默认 8765，应用默认使用画布端口加一。用户端只提供发布版表单和运行操作。首次打开应用时，服务端为该浏览器分配身份，通过持久的 HttpOnly cookie 恢复。清除 cookie 或换用浏览器后，需要使用新的稿件。跨设备共享账户需要宿主接入自己的认证。
+本机示例的画布和用户应用仅监听回环，使用不同端口。画布默认 8765，应用默认使用画布端口加一。用户端提供发布版表单和运行操作。普通报告的浏览器身份由持久的 HttpOnly cookie 恢复，清除 cookie 或换用浏览器后需要使用新的稿件。本机独立审核示例由运维将浏览器登记到稳定账号。团队使用共享宿主的成员账号与可撤销会话。 [共享工作空间部署](docs/shared-host.md)
 
 长期使用时，配置 `ORCHPACT_DEMO_DATABASE_URL` 指向专用的持久 PostgreSQL，固定两个端口。重启后复用原数据库、应用地址和浏览器即可恢复版本与稿件。以下命令使用 8767 和 8768 端口。
 
