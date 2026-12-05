@@ -9,7 +9,7 @@ import {
 } from '../src/pluginCatalog.mjs';
 
 const definition = JSON.parse(
-  readFileSync(new URL('../../examples/report-assistant/workflow.json', import.meta.url)),
+  readFileSync(new URL('../../tests/fixtures/workflows/report-assistant/workflow.json', import.meta.url)),
 );
 const wf = definition.application.entry;
 const loc = { workflow: wf, node: 'choose', branch: 'docx' };
@@ -113,4 +113,19 @@ test('modified paths preflight the compiler-proven partition rather than only th
     missingBindings(modified, compiled, { format: 'text' }, workspaceResources(modified, catalog())),
     ['archive'],
   );
+});
+
+test('inserting a bound model declares its prompt and per-call revision type', () => {
+  const model = { id: 'text-model', name: '文本模型', interface: 'model.text.generate@1', inputs: {}, output: 'Text',
+    types: {}, effects: ['plugin.model'], usage: 'request', bindings: ['second_writer'] };
+  const catalog = { resources: { second_writer: { status: 'bound' } }, plugins: [model] };
+  const def = definition;
+  const flow = def.application.entry;
+  const edited = insertWorkspaceCall(def, flow, { workflow: flow, node: 'choose', branch: 'text' }, 'second_writer',
+    workspaceResources(def, catalog));
+  const call = edited.workflows[flow].nodes.call_second_writer.CALL;
+  assert.equal(edited.prompts[call.prompt], '');
+  assert.equal(call.result.store, 'revision');
+  assert.deepEqual(edited.types[call.result.type], { record: { text: 'NonemptyText' } });
+  assert.equal(Object.hasOwn(edited.resources.second_writer, 'inputs'), false);
 });

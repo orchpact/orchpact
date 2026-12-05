@@ -13,7 +13,8 @@ from uuid import uuid4
 from orchpact.__main__ import main
 from orchpact.bindings import OfflineBinding
 from orchpact.canvas import CanvasAPI
-from orchpact.executor import ExecutionError, Executor
+from orchpact.executor import ExecutionError
+from legacy_host import LegacyExecutor as Executor
 from orchpact.plugins import PluginCatalog, PluginError
 from orchpact.store import PostgresStore
 from orchpact.workspace_plugins import WorkspacePlugins
@@ -21,7 +22,7 @@ from pg_cluster import isolated_postgres
 from plugin_fixture import installed_word
 
 
-EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "report-assistant"
+EXAMPLE = Path(__file__).resolve().parents[1] / "tests/fixtures/workflows" / "report-assistant"
 INPUTS = {"topic": "春季发布", "material": "首轮试用完成。"}
 
 
@@ -89,7 +90,7 @@ class WorkspacePluginTests(unittest.TestCase):
         with installed_word() as target:
             host = self.canvas([target])
             catalog = host.dispatch("GET", "/api/workflow")["catalog"]
-            provider, = catalog["plugins"]
+            provider = next(p for p in catalog["plugins"] if p["id"] == "word-export")
             self.assertEqual((provider["id"], provider["bindings"]), ("word-export", []))
             self.assertEqual(catalog["resources"]["word"]["status"], "unbound")
             self.assert_missing_before_drafting(host, "word", expected_runs=0)
@@ -138,7 +139,7 @@ class WorkspacePluginTests(unittest.TestCase):
                         self.assertEqual(main(["plugins", *args]), 0)
                     return json.loads(output.getvalue())
 
-                self.assertEqual([item["id"] for item in cli("list")], ["word-export"])
+                self.assertEqual({item["id"] for item in cli("list")}, {"word-export", "word-template"})
                 grant = cli("bind", "word-export", "--workspace", self.workspace, "--as", alias)
                 self.assertEqual(grant["alias"], alias)
                 listing = cli("list", "--workspace", self.workspace)

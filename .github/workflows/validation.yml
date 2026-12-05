@@ -26,14 +26,28 @@ jobs:
           node-version: '22'
           cache: npm
           cache-dependency-path: frontend/package-lock.json
-      - name: Install PostgreSQL test binaries
+      - name: Install PostgreSQL and local media test binaries
         run: |
           sudo apt-get update
-          sudo apt-get install -y postgresql libpq-dev
+          sudo apt-get install -y postgresql libpq-dev ffmpeg espeak-ng poppler-utils
           pg_config --bindir >> "$GITHUB_PATH"
           echo "ORCHPACT_PG_BIN=$(pg_config --bindir)" >> "$GITHUB_ENV"
       - run: uv sync --frozen
-      - run: uv build --offline --wheel
+      - name: Build core and optional wheels separately
+        run: |
+          uv build --offline --wheel
+          for component in frontend plugins/*/ compat/legacy-metering; do
+            uv build --offline --wheel "$component" --out-dir dist
+          done
+          python - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+          core, = Path("dist").glob("orchpact-[0-9]*.whl")
+          with ZipFile(core) as wheel:
+              assert all(p.startswith(("orchpact/", "orchpact-")) for p in wheel.namelist())
+              assert not any("/static/" in p or p.endswith((".js", ".css", ".docx", ".orchflow"))
+                             for p in wheel.namelist())
+          PY
       - name: Install and check the frontend
         working-directory: frontend
         run: |
@@ -42,9 +56,14 @@ jobs:
           npm run check
       - run: npx playwright install --with-deps chromium
         working-directory: frontend
-      - name: Run offline Python suite and recovery drill
-        run: uv run --offline --frozen python -m unittest discover -s tests -p 'test_*.py'
-      - name: Run meeting and DOC-08 browser acceptance
+      - name: Install image dependency for the local picturebook fixture
+        run: uv pip install --python .venv/bin/python 'Pillow>=10.3,<14'
+      - name: Run offline Python suite, media tests and recovery drill
         run: |
+          .venv/bin/python -m unittest discover -s tests -p 'test_*.py'
+          PYTHONPATH=tests/fixtures/plugins/picturebook-media/src .venv/bin/python -m unittest discover -s tests/fixtures/plugins/picturebook-media/tests
+      - name: Run report, meeting and DOC-08 browser acceptance
+        run: |
+          uv run --offline --frozen python tests/report_plugin_browser.py
           uv run --offline --frozen python tests/meeting_browser.py
           uv run --offline --frozen python tests/intervention_browser.py

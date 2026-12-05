@@ -13,7 +13,7 @@ from orchpact.review import validate_action
 from plugin_fixture import installed_word, word_at
 
 
-EXAMPLE = Path(__file__).resolve().parents[1] / "examples/report-assistant"
+EXAMPLE = Path(__file__).resolve().parents[1] / "tests/fixtures/workflows/report-assistant"
 INPUTS = {"topic": "年报", "material": "收入增长"}
 
 

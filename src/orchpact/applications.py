@@ -8,7 +8,7 @@ from psycopg.errors import UntranslatableCharacter
 from .app_http import RequestError, fields
 from .compiler import compile_workflow
 from .flowfile_reader import MAX_BYTES, FlowSyntaxError, parse
-from .schema import IDENT, NAME, PINNED, validate
+from .schema import IDENT, NAME, PINNED, require_plugin_models, validate
 
 
 def core_resources():
@@ -30,16 +30,16 @@ def _blank_definition(payload):
     return {
         "format": "orchpact.v1",
         "application": {"id": app, "entry": "main@1", "title": title, "input_labels": {name: label}},
-        "budget": {"payer": "instance.original_payer", "scope": "instance_and_descendants", "max_credits": 24},
-        "resources": core_resources(), "types": {}, "prompts": {},
+        "resources": {}, "types": {}, "prompts": {},
         "workflows": {"main@1": {"inputs": {name: "NonemptyText"}, "output": "NonemptyText",
                                  "effects": {"allow": ["read.args"]}, "entry": "", "nodes": {}}},
     }
 
 
 class Applications:
-    def __init__(self, store, workspace_id, actor_id, builtin):
+    def __init__(self, store, workspace_id, actor_id, builtin, *, validate_models=require_plugin_models):
         self.store, self.workspace, self.actor, self.builtin = store, workspace_id, actor_id, builtin
+        self.validate_models = validate_models
 
     def list(self):
         with self.store.transaction() as conn:
@@ -47,8 +47,10 @@ class Applications:
                 SELECT app_id AS id, definition->'application'->>'title' AS title
                 FROM orchpact_application_drafts WHERE workspace_id=%s AND owner_id=%s ORDER BY app_id
             """, (self.workspace, self.actor)).fetchall()
-        return {"applications": [{"id": self.builtin, "title": self.builtin, "builtin": True},
-                                 *[{**row, "builtin": False} for row in rows]]}
+        apps = [{**row, "builtin": False} for row in rows]
+        if self.builtin is not None:
+            apps.insert(0, {"id": self.builtin, "title": self.builtin, "builtin": True})
+        return {"applications": apps}
 
     def create(self, payload):
         return self._insert(_blank_definition(payload))
@@ -70,7 +72,10 @@ class Applications:
             raise RequestError(422, f".orchflow 语法错误（第 {error.line} 行，第 {error.column} 列）：{error}") from error
 
         # Validate the file's declared identity before assigning the copy a local identity.
+        from .workflow_libraries import WorkflowLibraries
+        definition = WorkflowLibraries(self.store, self.workspace).link(definition)
         validate(definition)
+        self.validate_models(definition)
         header = definition["application"]
         title = payload.get("title", header.get("title", header["id"]))
         if not _text(title, 160):
@@ -119,6 +124,7 @@ class Applications:
                 or not isinstance(definition["workflows"].get(entry), dict)):
             raise RequestError(400, "草稿缺少应用名称、入口或工作流声明。")
         # Incomplete wiring is valid to save; compilation remains mandatory for starting a trial.
+        self.validate_models(definition)
         with self.store.transaction() as conn:
             row = conn.execute("""
                 UPDATE orchpact_application_drafts SET definition=%s, revision=revision+1

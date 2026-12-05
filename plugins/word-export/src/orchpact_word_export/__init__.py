@@ -55,8 +55,9 @@ def present_candidate(candidate):
             document = ET.fromstring(docx.read(part))
     except (BadZipFile, ET.ParseError, ValueError, KeyError):
         return {}
-    paragraphs = ["".join(el.text or "" for el in p.iter(f"{{{WORD}}}t"))
-                  for p in document.iter(f"{{{WORD}}}p")]
+    paragraphs = ["".join("\n" if element.tag == f"{{{WORD}}}br" else element.text or ""
+                          for element in paragraph.iter() if element.tag in {f"{{{WORD}}}t", f"{{{WORD}}}br"})
+                  for paragraph in document.iter(f"{{{WORD}}}p")]
     return {"preview_paragraphs": paragraphs}
 
 
@@ -70,6 +71,13 @@ def provide():
         types={"Docx": {"file_media": MEDIA}},
         effects=("plugin.word", "artifact.create"),
         usage="request",
+        recovery="replay_safe",
         invoke=render_word,
         present=present_candidate,
     )
+
+
+def template_provider():
+    from .template import provide as template
+
+    return template()

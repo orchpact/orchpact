@@ -9,7 +9,7 @@ import unittest
 from orchpact.app_http import PublishedAppAPI
 from orchpact.canvas import CanvasAPI
 from orchpact.compiler import compile_workflow
-from orchpact.executor import Executor
+from legacy_host import LegacyExecutor as Executor
 from orchpact.plugins import PluginCatalog
 from orchpact.releases import Releases
 from orchpact.store import PostgresStore
@@ -18,13 +18,13 @@ from orchpact.workspace_plugins import WorkspacePlugins
 from pg_cluster import isolated_postgres
 from workspace_model_fixture import report_model
 
-EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "report-assistant"
+EXAMPLE = Path(__file__).resolve().parents[1] / "tests/fixtures/workflows" / "report-assistant"
 
 
 class WorkspaceReportTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.dsn = cls.enterClassContext(isolated_postgres())
+        cls.dsn = cls.enterClassContext(isolated_postgres(legacy_metering=True))
         PostgresStore(cls.dsn).install()
 
     def setUp(self):
@@ -102,4 +102,13 @@ class WorkspaceReportTests(unittest.TestCase):
         new_run = self.public.dispatch("POST", route, {**start, "request_key": "start-2"}, actor_id="reader")
         self.assertNotEqual(new_run["run_id"], preview["run_id"])
         self.assertEqual([(stage, model) for stage, model, _, _ in self.remote.calls[4:]],
+                         [("outline", "fixture-report"), ("draft", "fixture-report")])
+        # Releasing the same instructions with a different binding creates a separate version.
+        second = self.canvas.dispatch("POST", "/api/releases", {
+            "definition": work, "program_sha256": proposal["program_sha256"],
+        })
+        self.assertEqual(second["version"], 2)
+        self.public.dispatch("POST", route.replace("/v/1/", "/v/2/"), {**start, "request_key": "start-3"},
+                             actor_id="reader")
+        self.assertEqual([(stage, model) for stage, model, _, _ in self.remote.calls[6:]],
                          [("outline", "next-model"), ("draft", "next-model")])

@@ -1,11 +1,11 @@
-"""SDK and discovery of trusted, host-installed offline workflow plugins."""
+"""SDK and discovery of trusted, host-installed workflow plugins."""
 
 from base64 import urlsafe_b64encode
 from collections import defaultdict
 from collections.abc import Callable
 from copy import deepcopy
 import csv
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from hashlib import file_digest, sha256
 from importlib import invalidate_caches, metadata
@@ -19,22 +19,23 @@ from threading import RLock
 from weakref import WeakKeyDictionary
 
 from .bindings import OfflineBinding
-from .schema import IDENT, NAME, PATH, PINNED, _Declarations, named, string, strings
+from .schema import IDENT, MEDIA_TYPE, NAME, PATH, PINNED, TEXT_MODEL_INTERFACE, _Declarations, named, string, strings
 
 
 ENTRY_POINT_GROUP = "orchpact.plugins"
 
 
 class PluginError(ValueError):
-    """The installed package cannot supply a usable V1 offline capability."""
+    """The installed package cannot supply a usable V1 capability."""
 
 
 @dataclass(frozen=True, kw_only=True)
 class Plugin:
     """Return this descriptor from a zero-argument entry-point factory.
 
-    invoke(prompt=..., args=...) must be a deterministic, local function that is
-    safe to repeat after rollback. present(candidate) may describe the saved output.
+    replay_safe handlers are local, deterministic and safe to repeat after rollback.
+    provider_receipt model handlers run only through the durable dispatch boundary.
+    present(candidate) may describe the saved output.
     """
 
     name: str
@@ -47,6 +48,10 @@ class Plugin:
     invoke: Callable
     present: Callable | None = None
     api_version: int = 1
+    install_inputs: dict = field(default_factory=dict)
+    recovery: str = "replay_safe"
+    configure: Callable | None = None
+    receive_task: Callable | None = None
 
 
 @dataclass(frozen=True)
@@ -54,6 +59,86 @@ class InstalledPlugin:
     manifest: dict
     binding: OfflineBinding
     present: Callable | None
+    configure: Callable | None = None
+    configuration_revision: str | None = None
+    configuration: dict = field(default_factory=dict, repr=False)
+
+    def with_configuration(self, configuration):
+        contract = self.manifest.get("install_inputs", {})
+        if not isinstance(configuration, dict):
+            raise PluginError("插件安装配置必须是对象。")
+        unknown = sorted(configuration.keys() - contract.keys())
+        if unknown:
+            raise PluginError("未声明的安装字段：" + "、".join(unknown))
+        values = {}
+        for name, spec in contract.items():
+            if name not in configuration and "default" not in spec:
+                if spec["required"]:
+                    raise PluginError(f"缺少必填安装字段 {name}。")
+                continue
+            value = configuration.get(name, spec.get("default"))
+            _check_install_value(name, spec, value)
+            values[name] = value
+        if self.configure is None:
+            return self
+        try:
+            handler = self.configure(deepcopy(values))
+        except ValueError as error:
+            raise PluginError(str(error)) from error
+        if not callable(handler):
+            raise PluginError("配置后的插件处理器不可调用。")
+        raw = json.dumps(values, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":"))
+        revision = sha256(raw.encode()).hexdigest()
+        binding = replace(self.binding, implementation_id=f"{self.binding.implementation_id}/config:{revision}",
+                          handler=handler)
+        return replace(self, binding=binding, configuration_revision=revision, configuration=deepcopy(values))
+
+
+def _check_install_value(name, spec, value):
+    if spec["type"] == "file":
+        # Use exactly the workflow runtime's MIME, base64 and decoded-size checks.
+        from .machine import _file_bytes
+        try:
+            _file_bytes(value, spec["media_type"])
+        except ValueError as error:
+            raise PluginError(f"安装字段 {name}: {error}") from error
+    elif not isinstance(value, str) or (spec["type"] == "nonempty_text" and not value.strip()):
+        raise PluginError(f"安装字段 {name} 应为有效文本。")
+    elif "choices" in spec and value not in spec["choices"]:
+        raise PluginError(f"安装字段 {name} 超出允许选项。")
+
+
+def _install_contract(plugin):
+    if not isinstance(plugin.install_inputs, dict):
+        raise PluginError("Invalid install_inputs descriptor.")
+    if plugin.configure is not None and not callable(plugin.configure):
+        raise PluginError("Invalid configuration factory.")
+    if plugin.install_inputs and plugin.configure is None:
+        raise PluginError("Configurable plugins must provide a configuration factory.")
+    fields = {}
+    for name, spec, path in named(plugin.install_inputs, "plugin.install_inputs"):
+        if name in plugin.inputs:
+            raise PluginError(f"{path}: installation fields cannot be runtime ports")
+        if not isinstance(spec, dict) or not {"type", "label", "required"} <= spec.keys():
+            raise PluginError(f"{path}: expected type, label and required")
+        kind = spec["type"]
+        if kind not in ("text", "nonempty_text", "file") or type(spec["required"]) is not bool:
+            raise PluginError(f"{path}: invalid type or required flag")
+        string(spec["label"], path + ".label")
+        allowed = {"type", "label", "required"}
+        if kind == "file":
+            string(spec.get("media_type"), path + ".media_type", MEDIA_TYPE)
+            allowed.add("media_type")
+        else:
+            allowed.update(("default", "choices"))
+            if "choices" in spec:
+                strings(spec["choices"], path + ".choices", nonempty=True)
+            if "default" in spec:
+                _check_install_value(name, spec, spec["default"])
+        if spec.keys() - allowed:
+            raise PluginError(f"{path}: unknown installation descriptor fields")
+        fields[name] = deepcopy(spec)
+    return fields
 
 
 def _contract(plugin):
@@ -61,6 +146,10 @@ def _contract(plugin):
         raise PluginError("Unsupported plugin SDK version or entry-point descriptor.")
     if not callable(plugin.invoke) or (plugin.present is not None and not callable(plugin.present)):
         raise PluginError("Invalid plugin handler.")
+    if plugin.interface == "human.task.open@1" and not callable(plugin.receive_task):
+        raise PluginError("A human task channel must implement receive_task.")
+    if plugin.interface != "human.task.open@1" and plugin.receive_task is not None:
+        raise PluginError("receive_task belongs to a human task channel.")
     # Share the compiler's nominal type and media rules. Plugins can only export
     # data; candidates, events, revision handles and acceptances belong to the host.
     types = _Declarations({"types": plugin.types})
@@ -69,6 +158,9 @@ def _contract(plugin):
         raise PluginError("Plugin signatures may only declare data types.")
     string(plugin.name, "plugin.name")
     string(plugin.interface, "plugin.interface", PINNED)
+    expected_recovery = "provider_receipt" if plugin.interface == TEXT_MODEL_INTERFACE else "replay_safe"
+    if plugin.recovery != expected_recovery:
+        raise PluginError(f"{plugin.interface}: supported recovery declaration is {expected_recovery!r}.")
     string(plugin.usage, "plugin.usage", IDENT)
     for _, kind, location in named(plugin.inputs, "plugin.inputs"):
         types.data_type(kind, location)
@@ -87,8 +179,12 @@ def _contract(plugin):
             definition = plugin.types[kind]
             used_types[kind] = deepcopy(definition)
             pending.extend(definition.get("record", {}).values())
+            if "list" in definition:
+                pending.append(definition["list"])
     return {
         "name": plugin.name, "interface": plugin.interface, "inputs": dict(plugin.inputs),
+        "install_inputs": _install_contract(plugin),
+        "recovery": plugin.recovery,
         "output": plugin.output, "types": used_types, "effects": sorted(effects), "usage": plugin.usage,
     }
 
@@ -97,7 +193,10 @@ def compatible(manifest, resource, types):
     """Check an installed provider against a compiled resource's types and effect ceiling."""
     return (
         resource.get("kind") == "plugin"
-        and all(manifest[key] == resource.get(key) for key in ("interface", "inputs", "output", "usage"))
+        and manifest["interface"] == resource.get("interface")
+        and manifest["usage"] == resource.get("usage")
+        and (manifest["interface"] == "model.text.generate@1"
+             or all(manifest[key] == resource.get(key) for key in ("inputs", "output")))
         and set(manifest["effects"]) <= set(resource.get("effects", ()))
         and all(types.get(name) == definition for name, definition in manifest["types"].items())
     )
@@ -184,7 +283,8 @@ def _resolve(ep):
             manifest = _contract(plugin)
         manifest.update(id=ep.name, version=version, distribution=package)
         identity = f"{package}=={version}/{ep.name}:{ep.value}#{fingerprint}"
-        return InstalledPlugin(manifest, OfflineBinding(plugin.interface, identity, plugin.invoke), plugin.present)
+        binding = OfflineBinding(plugin.interface, identity, plugin.invoke, receive_task=plugin.receive_task)
+        return InstalledPlugin(manifest, binding, plugin.present, plugin.configure)
     except PluginError:
         raise
     except Exception as error:

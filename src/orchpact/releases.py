@@ -20,22 +20,27 @@ class Releases:
         """Publish exactly the program whose successful compilation the author reviewed."""
         _identifier(workspace_id, "workspace")
         program = compile_workflow(definition)
+        self.executor.validate_new_definition(program)
         if program["program_sha256"] != program_sha256:
             raise ExecutionError("当前定义已变更，请重新编译后发布。", code="stale_compilation")
         with self.store.transaction() as conn:
-            return self.store.publish(conn, workspace_id, program)
+            pins = self.executor.publication_bindings(conn, workspace_id, program)
+            return self.store.publish(conn, workspace_id, program, bindings=pins,
+                                      presentation=definition.get("presentation"))
 
     def publish_trial(self, run_id, program_sha256, *, workspace_id, actor_id, app_id):
         """Publish the immutable program of the selected author's trial at its stored checkpoint."""
         scope = _trial_scope(workspace_id, actor_id, app_id)
         with self.store.transaction() as conn:
-            trial = _trial_row(conn, scope, _run_id(run_id), "program, state->>'status' AS status")
+            trial = _trial_row(conn, scope, _run_id(run_id), "program, bindings, trial_source->'presentation' AS presentation, state->>'status' AS status")
             program = trial["program"]
+            self.executor.validate_new_definition(program)
             if program["program_sha256"] != program_sha256:
                 raise ExecutionError("选中的试运行与确认的快照摘要不符。", code="stale_compilation")
             if trial["status"] not in ("waiting", "completed"):
                 raise ExecutionError("请选用已产生预览或已完成的试运行。", code="trial_not_ready")
-            return self.store.publish(conn, workspace_id, program)
+            return self.store.publish(conn, workspace_id, program, bindings=trial["bindings"],
+                                      presentation=trial["presentation"])
 
     def list(self, app_id, *, workspace_id):
         with self.store.transaction() as conn:
@@ -47,7 +52,10 @@ class Releases:
             result = self.store.get_release(conn, _identifier(workspace_id, "workspace"), *_version(app_id, version))
         if result is None:
             raise ExecutionError("未找到该应用版本。", code="not_found")
-        return {key: result[key] for key in ("app_id", "version", "program_sha256", "program")}
+        public = {key: result[key] for key in ("app_id", "version", "program_sha256", "program")}
+        if result["presentation"] is not None:
+            public["presentation"] = result["presentation"]
+        return public
 
     def start(self, app_id, version, inputs, *, workspace_id, actor_id, request_key=None):
         return self.executor.start_published(*_version(app_id, version), inputs,

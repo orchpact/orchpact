@@ -1,9 +1,10 @@
 import { useEffect, useRef } from 'react';
 import { Play, X } from 'lucide-react';
 import { Mini } from './shared.jsx';
+import { workspaceResources } from './pluginCatalog.mjs';
 import WorkflowRun from './WorkflowRun.jsx';
 
-export default function GenericTrialDialog({ title, definition, compiled, close, onRun, savedRun, apiBase, initialInputs }) {
+export default function GenericTrialDialog({ title, definition, compiled, close, onRun, savedRun, apiBase, initialInputs, catalog }) {
   const dialog = useRef(null);
   const busy = useRef(false);
   useEffect(() => {
@@ -13,6 +14,11 @@ export default function GenericTrialDialog({ title, definition, compiled, close,
     return () => { el.close(); opener?.focus?.(); };
   }, []);
   const app = definition?.application;
+  const resources = definition && catalog ? workspaceResources(definition, catalog) : null;
+  const requirements = resources ? (compiled?.requirements || []).map(part => ({
+    inputs: part.inputs, missing: part.required_resources.filter(alias =>
+      definition.resources[alias]?.kind === 'plugin' && resources.get(alias)?.status !== 'bound')
+  })) : [];
   return <dialog className="run-dialog" ref={dialog} aria-labelledby="workflow-trial-title"
     onCancel={e => { e.preventDefault(); if (!busy.current) close(); }}>
     <header><span className="run-header-icon"><Play size={18}/></span>
@@ -21,7 +27,7 @@ export default function GenericTrialDialog({ title, definition, compiled, close,
     </header>
     <div className="dialog-content">
       <WorkflowRun endpoint={apiBase} tokenScope="canvas" inputs={app ? definition.workflows[app.entry].inputs : {}}
-        types={definition?.types} labels={app?.input_labels} actions={savedRun?.actions ?? definition?.review?.actions} initial={savedRun}
+        requirements={requirements} presentation={definition?.presentation} types={definition?.types} labels={app?.input_labels} actions={savedRun?.actions ?? definition?.review?.actions} initial={savedRun}
         trial={savedRun ? undefined : { definition, program_sha256: compiled.program_sha256 }} onRun={onRun} initialInputs={initialInputs}
         onBusy={value => { busy.current = value; }} />
     </div>

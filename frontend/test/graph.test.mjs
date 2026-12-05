@@ -17,7 +17,7 @@ import {
 } from '../src/graph.mjs';
 
 const sample = JSON.parse(
-  readFileSync(new URL('../../examples/report-assistant/workflow.json', import.meta.url)),
+  readFileSync(new URL('../../tests/fixtures/workflows/report-assistant/workflow.json', import.meta.url)),
 );
 const workflow = sample.application.entry;
 const branch = { workflow, node: 'choose', branch: 'docx' };

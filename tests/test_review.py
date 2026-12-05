@@ -7,7 +7,7 @@ from orchpact.review import BIND_FIELDS, ReviewError, validate_action
 
 class ReportReviewTests(unittest.TestCase):
     def setUp(self):
-        example = Path(__file__).resolve().parents[1] / "examples/report-assistant/workflow.json"
+        example = Path(__file__).resolve().parents[1] / "tests/fixtures/workflows/report-assistant/workflow.json"
         self.form = json.loads(example.read_text(encoding="utf-8"))["review"]
         self.wait = {
             "owner_id": "alice", "status": "open", "instance_id": "report-1",

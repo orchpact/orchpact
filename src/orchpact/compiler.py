@@ -7,7 +7,7 @@ from hashlib import sha256
 from itertools import product
 import json
 
-from .schema import CompileError, OPS, validate
+from .schema import CompileError, MODEL_IMAGE_MEDIA, OPS, model_resource, validate
 
 
 MAX_NODES = 512
@@ -201,6 +201,9 @@ def check_input_records(inputs, types, entry):
     while pending:
         name = pending.pop()
         declaration = types.get(name, {})
+        if 'list' in declaration:
+            pending.append(declaration['list'])
+            continue
         if name in records or 'record' not in declaration:
             continue
         records[name] = declaration['record']
@@ -322,9 +325,17 @@ class Step:
             resource = self.program['resources'][target]
             self.used.update(resource['effects'])
             self.required.add(target)
-            if resource['kind'] == 'core.text':
+            if model_resource(resource):
                 result = spec['result']
                 for name, value in args.items():
+                    if resource['kind'] == 'plugin' and name == 'connection':
+                        raise CompileError('connection is an installation setting, not a model input',
+                                           field='CALL.args.connection', reference=spec['args'][name])
+                    declaration = self.types.get(value.kind, {})
+                    if declaration.get('file_media') in MODEL_IMAGE_MEDIA:
+                        continue
+                    if declaration.get('files_media') and set(declaration['files_media']).issubset(MODEL_IMAGE_MEDIA):
+                        continue
                     expect(value, 'Text', f'{target}.{name}', field=f'CALL.args.{name}', reference=spec['args'][name])
                 base = self.read(result['derived_from']) if 'derived_from' in result else None
                 revision_type = f'Ref<{result["type"]}>'
@@ -352,7 +363,10 @@ class Step:
             else:
                 expect(args[name], declaration, f'{target}.{name}', field=f'CALL.args.{name}', reference=spec['args'][name])
         if not child:
-            return [(Value(resource['output']), self.current)]
+            kind = resource['output']
+            if 'result' in spec and 'subject.source' in self.flow.get('requires_event', {}).get('args', {}).values():
+                raise CompileError('a reviewed revision must bind its source as derived_from')
+            return [(Value(f'Ref<{kind}>' if 'result' in spec else kind), self.current)]
         if 'requires_event' in child:
             self.check_event_args(child['requires_event'], args, spec['args'])
         summary = self.summaries[target][frozen_key(frozen)]
@@ -409,6 +423,10 @@ class Step:
         if 'CALL' in node:
             return [(node['next'], {'out': value}, active, None) for value, active in self.call(node['CALL'])]
         if 'AWAIT' in node:
+            channel = node['AWAIT'].get('channel')
+            if channel:
+                self.required.add(channel)
+                self.used.update(self.program['resources'][channel]['effects'])
             interaction = node['AWAIT'].get('interaction', {})
             actor = interaction.get('actor', 'owner')
             self.used.add(f'wait.{actor}')
@@ -526,8 +544,11 @@ def analyze_partition(source, name, frozen, summaries, addresses, row_effects):
             'used_effects': sorted(used), 'required_resources': sorted(required), 'pcs': sorted(pcs)}
 
 
-def compile_workflow(source):
+def compile_workflow(source, *, libraries=None):
     """Compile a decoded V1 document to a deterministic, JSON-serializable instruction table."""
+    if isinstance(source, dict) and ("imports" in source or "plugin" in source):
+        from .workflow_libraries import link_application
+        source = link_application(source, libraries.get if libraries is not None else None)
     validate(source)
     check_analysis_size(source)
     flows = source['workflows']
@@ -580,7 +601,7 @@ def compile_workflow(source):
             target = node[op]['target']
             row['callee_pc'] = addresses[target, flows[target]['entry']]
         rows.append(row)
-    program = {key: value for key, value in source.items() if key not in ('format', 'workflows')}
+    program = {key: value for key, value in source.items() if key not in ('format', 'workflows', 'presentation')}
     program.update(format='orchpact.ir.v1', entry_pc=addresses[entry, flows[entry]['entry']],
                    instructions=rows, partitions={name: list(parts.values()) for name, parts in summaries.items()},
                    workflows={name: {k: v for k, v in flow.items() if k not in ('nodes', 'entry')} |

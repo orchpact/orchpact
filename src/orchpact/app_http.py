@@ -68,6 +68,8 @@ def workflow_form(program):
             continue
         spec = types[name] = program["types"][name]
         pending.extend(spec.get("record", {}).values())
+        if "list" in spec:
+            pending.append(spec["list"])
     form = {"kind": "workflow", "title": application.get("title", application["id"]),
             "inputs": inputs, "types": types,
             "input_labels": application.get("input_labels", {}),
@@ -120,12 +122,16 @@ class PublishedAppAPI:
         custom = self.view_kind(release) == "custom"
         if method == "GET" and not match["tail"]:
             program = release["program"]
+            available = executor.available_resources(program, workspace_id=self.workspace_id, release=(app, version))
+            form = workflow_form(program)
             if custom:
-                form = self.form(program, executor.available_resources(program, workspace_id=self.workspace_id))
-            else:
-                form = workflow_form(program)
+                form.update(self.form(program, available))
             meta = {key: release[key] for key in ("app_id", "version", "program_sha256")}
-            return {**meta, **form}
+            partitions = program["partitions"][program["application"]["entry"]]
+            return {**meta, **form, "presentation": release.get("presentation") or {"version": 1},
+                    "requirements": [{"inputs": item["inputs"],
+                                      "missing": sorted(set(item["required_resources"]) - available)}
+                                     for item in partitions]}
         reader_info = {"actor_id": actor_id}
         if trusted_member:
             reader_info.update(identity_required=True, linked=True)

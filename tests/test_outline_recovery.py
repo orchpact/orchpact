@@ -10,7 +10,8 @@ from xml.etree import ElementTree
 from zipfile import ZipFile
 
 from orchpact.canvas import CanvasAPI
-from orchpact.executor import ExecutionError, Executor
+from orchpact.executor import ExecutionError
+from legacy_host import LegacyExecutor as Executor
 from orchpact.plugins import PluginCatalog
 from orchpact.store import PostgresStore
 from orchpact.workspace_plugins import WorkspacePlugins
@@ -19,7 +20,7 @@ from plugin_fixture import installed_word
 from workspace_model_fixture import FixtureHandler, report_model
 
 
-EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "report-assistant"
+EXAMPLE = Path(__file__).resolve().parents[1] / "tests/fixtures/workflows" / "report-assistant"
 INPUTS = {
     "topic": "虚构小镇的故事架构",
     "material": "# 构思笔记\n\n> 叙事分为起因、调查和揭示三个阶段。\n\n- 交付内容是章节安排。",
@@ -53,7 +54,7 @@ class FirstOutlineFailure(FixtureHandler):
 class OutlineRecoveryTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.store = PostgresStore(cls.enterClassContext(isolated_postgres()))
+        cls.store = PostgresStore(cls.enterClassContext(isolated_postgres(legacy_metering=True)))
         cls.store.install()
         cls.site = cls.enterClassContext(installed_word())
 

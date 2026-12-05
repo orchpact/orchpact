@@ -54,7 +54,7 @@ export function WorkspaceApps({ close }) {
     } catch (e) { setError(e.message); }
     finally { sending.current = false; setBusy(false); }
   }
-  return <Modal title="工作空间应用" close={() => { if (!sending.current) close(); }}>
+  const content = <>
     {apps && <ul className="app-directory">{apps.map(app => <li key={app.id}><a href={app.builtin ? '/' : '/?app=' + encodeURIComponent(app.id)}>
       <span><strong>{app.title}</strong><code>{app.id}</code></span><ArrowUpRight size={15}/></a></li>)}</ul>}
     {!apps && !error && <p role="status" className="hint">正在读取应用…</p>}
@@ -78,5 +78,7 @@ export function WorkspaceApps({ close }) {
       <Act type="submit" disabled={busy} className="primary"><FileUp size={15}/>{busy ? '正在导入…' : '导入为新应用'}</Act>
     </form>}
     {error && <p role="alert" className="inline-error">{error}</p>}
-  </Modal>;
+  </>;
+  return close ? <Modal title="工作空间应用" close={() => { if (!sending.current) close(); }}>{content}</Modal>
+    : <main className="workspace-home"><img src="/assets/logo.svg" width="132" alt="Orchpact"/><h1>工作空间应用</h1>{content}</main>;
 }

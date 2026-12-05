@@ -1,6 +1,6 @@
 """Isolated PostgreSQL servers for executor acceptance tests."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import os
 from pathlib import Path
 import shutil
@@ -11,11 +11,19 @@ import unittest
 
 from psycopg.conninfo import make_conninfo
 
-from orchpact.dev_postgres import docker_postgres
+from dev_postgres import docker_postgres
+from plugin_fixture import legacy_policy_installed
 
 
 @contextmanager
-def isolated_postgres():
+def isolated_postgres(*, legacy_metering=False):
+    with legacy_policy_installed() if legacy_metering else nullcontext():
+        with _server() as dsn:
+            yield dsn
+
+
+@contextmanager
+def _server():
     image = os.environ.get("ORCHPACT_TEST_PG_IMAGE")
     if image:
         with docker_postgres(image) as dsn:

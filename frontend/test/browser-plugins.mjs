@@ -29,8 +29,8 @@ async function exchange(name, path, method = 'POST') {
 
 async function fillRun() {
   await exchange('运行工作流', '/api/plugins', 'GET');
-  await label('报告主题').fill('插件绑定验收');
-  await label('参考材料').fill('画布需按工作空间发现导出插件。');
+  await label('topic').fill('插件绑定验收');
+  await label('material').fill('画布需按工作空间发现导出插件。');
 }
 
 async function verifyPalette(available) {
@@ -40,10 +40,10 @@ async function verifyPalette(available) {
 }
 
 async function confirm(view) {
-  const result = await exchange('确认交付', '/api/runs/' + view.run_id + '/confirm');
+  const result = await exchange('确认定稿', '/api/runs/' + view.run_id + '/confirm');
   assert.equal(result.status, 'completed');
   assert.deepEqual(result.binding, view.binding);
-  await button('关闭运行面板').click();
+  await button('关闭试运行').click();
 }
 
 try {
@@ -61,13 +61,13 @@ try {
   await verifyPalette(false);
   await exchange('编译校验', '/api/compile');
   await fillRun();
-  await label('交付格式').selectOption('docx');
-  const warning = page.getByRole('alert').filter({ hasText: '当前工作空间缺少可用的插件绑定' });
+  await label('format').selectOption('docx');
+  const warning = page.getByRole('status').filter({ hasText: '当前选项缺少资源绑定' });
   await warning.waitFor();
   assert.match(await warning.innerText(), /word/);
   assert.equal(await button('开始运行').isDisabled(), true);
   assert.equal(starts.length, 0);
-  await label('交付格式').selectOption('text');
+  await label('format').selectOption('text');
   const text = await exchange('开始运行', '/api/runs');
   assert.equal(text.candidate.tag, 'text');
   await confirm(text);
@@ -101,7 +101,7 @@ try {
     await button('关闭插件面板').click();
     await verifyPalette(true);
     await fillRun();
-    await label('交付格式').selectOption('docx');
+    await label('format').selectOption('docx');
     const docx = await exchange('开始运行', '/api/runs');
     assert.equal(docx.candidate.tag, 'docx');
     assert.equal(Buffer.from(docx.candidate.payload.data, 'base64').toString('ascii', 0, 2), 'PK');

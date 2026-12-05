@@ -1,4 +1,4 @@
-import { insertCallOnEdge } from './graph.mjs';
+import { insertCallOnEdge, isTextModel } from './graph.mjs';
 
 export const statusLabel = {
   bound: '已绑定',
@@ -27,8 +27,7 @@ export function compatiblePlugin(def, alias, plugin) {
     !declared ||
     (declared.kind === 'plugin' &&
       declared.interface === plugin.interface &&
-      sameValue(declared.inputs, plugin.inputs) &&
-      declared.output === plugin.output &&
+      (isTextModel(declared) || (sameValue(declared.inputs, plugin.inputs) && declared.output === plugin.output)) &&
       declared.usage === plugin.usage &&
       plugin.effects.every((effect) => declared.effects.includes(effect)))
   );
@@ -92,8 +91,7 @@ export function insertWorkspaceCall(def, flow, locator, target, resources) {
     [target]: {
       kind: 'plugin',
       interface: manifest.interface,
-      inputs: { ...manifest.inputs },
-      output: manifest.output,
+      ...(isTextModel(manifest) ? {} : { inputs: { ...manifest.inputs }, output: manifest.output }),
       effects: [...manifest.effects],
       usage: manifest.usage,
     },

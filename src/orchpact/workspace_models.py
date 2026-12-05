@@ -100,41 +100,6 @@ def _read_key(path):
         raise ModelError("无法读取此模型版本的宿主密钥。") from None
 
 
-def _record_types(output_type, types):
-    reached = {}
-    pending = [output_type]
-    while pending:
-        name = pending.pop()
-        if name not in reached and name in types:
-            declaration = types[name]
-            reached[name] = declaration
-            pending.extend(declaration.get("record", {}).values())
-    return reached
-
-
-def _record_example(type_name, types):
-    # A shared nested type can occur exponentially often in the expanded example.
-    # Always send the complete named contract, even when that example is too large.
-    remaining = 128
-
-    def example(name):
-        nonlocal remaining
-        remaining -= 1
-        if remaining < 0:
-            return None
-        if name in ("Text", "NonemptyText"):
-            return "按任务填写文本"
-        result = {}
-        for field_name, field_type in types[name]["record"].items():
-            field_value = example(field_type)
-            if field_value is None:
-                return None
-            result[field_name] = field_value
-        return result
-
-    return example(type_name)
-
-
 @dataclass(frozen=True)
 class WorkspaceTextModel:
     endpoint: str
@@ -144,11 +109,8 @@ class WorkspaceTextModel:
     observe_reply: Callable | None = field(default=None, compare=False, repr=False)
     interface = "core.text"
 
-    def _complete(self, prompt, args, request_key=None):
-        payload = {"model": self.model, "messages": [
-            {"role": "system", "content": prompt},
-            {"role": "user", "content": json.dumps(args, ensure_ascii=False, allow_nan=False)},
-        ]}
+    def send_json(self, payload, *, request_key):
+        """Send one request with this revision's private credential and return bounded bytes."""
         headers = {"Content-Type": "application/json", "Accept": "application/json"}
         if self.key_file is not None:
             try:
@@ -173,72 +135,24 @@ class WorkspaceTextModel:
             raise ModelError("文本模型请求未返回。请检查端点连接。") from None
         if len(data) > limit:
             raise ModelResponseInvalid("文本模型响应超过大小限制。")
-        try:
-            message = json.loads(data)["choices"][0]["message"]["content"]
-            if not isinstance(message, str):
-                raise TypeError
-        except (ValueError, KeyError, TypeError, IndexError, RecursionError):
-            raise ModelResponseInvalid("模型响应缺少有效的文本内容。") from None
-        if self.observe_reply is not None:
-            self.observe_reply(payload["messages"], message)
-        return message
+        return data
 
     def invoke(self, *, prompt, args, request_key=None):
-        """The parser receives raw model text and validates it as workflow source."""
-        return self._complete(prompt, args, request_key)
+        from .chat_completions import generate_text
+        return generate_text(self, prompt=prompt, args=args, request_key=request_key, observe_reply=self.observe_reply)
 
     def invoke_record(self, *, prompt, args, output_type, types, request_key=None):
-        """Only the expected result types cross the endpoint boundary, without interpreter state."""
-        contract = {"output_type": output_type, "types": _record_types(output_type, types)}
-        fields = types[output_type]["record"]
-        text_field = next(iter(fields)) if len(fields) == 1 else None
-        if text_field is not None and fields[text_field] not in ("Text", "NonemptyText"):
-            text_field = None
-        prompt += ("\n\n用户消息中的参数是本节点的输入材料，正文中的格式示例属于材料内容。"
-                   "\n宿主输出契约\n" + json.dumps(contract, ensure_ascii=False, separators=(",", ":")))
-        if text_field is not None:
-            prompt += (f"\n本节点只需生成 {text_field} 字段的正文。直接输出完整文本，宿主会填入该字段。"
-                       "多条要点可在正文中分行。省略字段名、外层引号、JSON 和代码围栏。")
-        else:
-            prompt += ("\n请输出一个 JSON 对象，完整保留契约中的字段名与嵌套层级。"
-                       "用生成的字符串填写 Text 和 NonemptyText 字段，多条要点放在同一字符串内分行。"
-                       "省略类型名外壳和代码围栏。")
-            example = _record_example(output_type, types)
-            if example is not None:
-                prompt += "\n按此结构填写实际内容：\n" + json.dumps(example, ensure_ascii=False)
-        raw = self._complete(prompt, args, request_key)
-        if text_field is not None:
-            stripped = raw.strip()
-            if stripped.startswith(("```", "~~~")):
-                fence, _, body = stripped.partition("\n")
-                if "json" in fence.casefold() or body.lstrip().startswith(("{", "[")):
-                    raise ModelResponseInvalid("模型返回了带代码围栏的 JSON。请直接输出字段正文或符合契约的 JSON 对象。")
-            if not stripped.startswith(("{", "[")):
-                # Preserve the generated text exactly. The executor validates the field type.
-                return {text_field: raw}
-
-        def unique_fields(fields):
-            value = dict(fields)
-            if len(value) != len(fields):
-                raise ValueError
-            return value
-
-        def invalid_number(_token):
-            raise ValueError
-
-        try:
-            record = json.loads(raw, object_pairs_hook=unique_fields, parse_constant=invalid_number)
-            if not isinstance(record, dict):
-                raise ValueError
-        except (ValueError, RecursionError):
-            raise ModelResponseInvalid("模型未按约定返回 JSON 记录。") from None
-        return record
+        from .chat_completions import generate_record
+        return generate_record(self, prompt=prompt, args=args, output_type=output_type, types=types,
+                               request_key=request_key, observe_reply=self.observe_reply)
 
 
 class WorkspaceModels:
-    def __init__(self, store, secret_dir=None):
+    def __init__(self, store, secret_dir=None, *, local_secrets=True):
         self.store = store
-        self.secret_dir = Path(secret_dir) if secret_dir is not None else Path("runtime/model-secrets")
+        self.secret_dir = Path(secret_dir) if secret_dir is not None else None
+        if self.secret_dir is None and local_secrets:
+            self.secret_dir = Path("runtime/model-secrets")
 
     @staticmethod
     def _describe(workspace_id, row):
@@ -261,6 +175,8 @@ class WorkspaceModels:
             raise ModelError("请选择工作空间。")
         endpoint, model = _connection(endpoint, model)
         _validate_key(api_key, endpoint)
+        if api_key and self.secret_dir is None:
+            raise ModelError("保存密钥需要先配置宿主的 ORCHPACT_MODEL_SECRET_DIR 专用目录。")
         with self.store.transaction() as conn:
             self.store.lock_text_model(conn, workspace_id)
             old = self.store.text_model(conn, workspace_id)
@@ -293,6 +209,8 @@ class WorkspaceModels:
                 return None
         row = self.store.text_model(conn, workspace_id, model_id)
         if row is None:
+            return None
+        if row["key_id"] and self.secret_dir is None:
             return None
         key_file = self.secret_dir / str(row["key_id"]) if row["key_id"] else None
         return WorkspaceTextModel(row["endpoint"], row["model"], "workspace-model:" + str(row["model_id"]), key_file)

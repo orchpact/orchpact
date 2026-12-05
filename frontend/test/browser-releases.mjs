@@ -35,9 +35,8 @@ function compile() {
 }
 
 async function publish(digest) {
-  const { releases } = await openReleases();
-  const existing = releases.find((release) => release.program_sha256 === digest);
-  const release = existing || await exchange(author, '/api/releases', 'POST', () => button(author, '发布当前版本').click());
+  await openReleases();
+  const release = await exchange(author, '/api/releases', 'POST', () => button(author, '发布当前版本').click());
   assert.equal(release.program_sha256, digest);
   const link = author.getByRole('link', { name: '打开应用 v' + release.version, exact: true });
   await link.waitFor();
@@ -66,24 +65,24 @@ async function openApp(release) {
 }
 
 async function start({ page, path }, format = 'text') {
-  await label(page, '报告主题').fill(topic);
-  await label(page, '参考材料').fill(material);
-  await page.getByRole('radio', { name: format === 'text' ? '纯文本' : 'Word 文档', exact: true }).check();
-  const preview = await exchange(page, path + '/runs', 'POST', () => button(page, '生成初稿').click());
+  await label(page, 'topic').fill(topic);
+  await label(page, 'material').fill(material);
+  await label(page, 'format').selectOption(format);
+  const preview = await exchange(page, path + '/runs', 'POST', () => button(page, '开始运行').click());
   assert.equal(preview.status, 'waiting');
   assert.equal(preview.candidate.tag, format);
   await page.waitForURL((url) => url.searchParams.get('run') === preview.run_id);
-  await page.locator('.paper h3').waitFor();
+  await page.locator('.workflow-result h3').waitFor();
   return preview;
 }
 
 async function confirm({ page, path }, preview) {
   const result = await exchange(page, path + '/runs/' + preview.run_id + '/confirm', 'POST',
-    () => button(page, '确认交付').click());
+    () => button(page, '确认定稿').click());
   assert.equal(result.status, 'completed');
   assert.deepEqual(result.binding, preview.binding);
   assert.deepEqual(result.candidate, preview.candidate);
-  await page.getByText('交付已验收', { exact: true }).waitFor();
+  await page.getByRole('heading', { name: '运行结果', exact: true }).waitFor();
 }
 
 try {
@@ -125,23 +124,23 @@ try {
   assert.equal(waitingApp.page.url(), savedURL);
   assert.deepEqual(recovered.binding, waiting.binding);
   assert.deepEqual(recovered.candidate, waiting.candidate);
-  assert.equal(await waitingApp.page.locator('.paper p').innerText(), waiting.candidate.payload);
+  assert.equal(await waitingApp.page.locator('.workflow-result > pre').innerText(), waiting.candidate.payload);
   await confirm(waitingApp, waiting);
   console.log('PASS: a waiting report survives rewiring, a new publication and a page reload; confirmation delivers its exact preview.');
 
   const revisedApp = await openApp(edited);
   const newer = await start(revisedApp);
   assert.equal(newer.candidate.payload, topic + '（初稿）\n' + material);
-  assert.equal(await revisedApp.page.locator('.paper p').innerText(), newer.candidate.payload);
+  assert.equal(await revisedApp.page.locator('.workflow-result > pre').innerText(), newer.candidate.payload);
   await confirm(revisedApp, newer);
 
   const oldApp = await openApp(original);
   const old = await start(oldApp);
   assert.equal(old.candidate.payload, waiting.candidate.payload);
   const note = '请补充对下一轮联调的说明。';
-  await label(oldApp.page, '修改意见').fill(note);
+  await oldApp.page.getByRole('textbox', { name: '要求修改' }).fill(note);
   const revision = await exchange(oldApp.page, oldApp.path + '/runs/' + old.run_id + '/actions', 'POST',
-    () => button(oldApp.page, '提交修改').click());
+    () => button(oldApp.page, '要求修改').click());
   assert.notEqual(revision.binding.candidate_id, old.binding.candidate_id);
   assert.equal(revision.candidate.source.derived_from, old.binding.source_revision);
   assert.ok(revision.candidate.payload.includes(note));
@@ -153,7 +152,7 @@ try {
   if (word?.available) {
     const wordApp = await openApp(original);
     const preview = await start(wordApp, 'docx');
-    assert.equal(await wordApp.page.locator('.paper h3').innerText(), preview.candidate.source.value.title);
+    await button(wordApp.page, '下载 Word').waitFor();
     assert.equal(Buffer.from(preview.candidate.payload.data, 'base64').toString('ascii', 0, 2), 'PK');
     await confirm(wordApp, preview);
     console.log('PASS: the standalone app renders and confirms Word from the bound plugin.');

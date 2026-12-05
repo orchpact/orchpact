@@ -12,7 +12,8 @@ from tempfile import TemporaryDirectory
 from orchpact.bindings import OfflineBinding
 from orchpact.canvas import CanvasAPI
 from orchpact.compiler import CompileError, compile_workflow
-from orchpact.executor import ExecutionError, Executor
+from orchpact.executor import ExecutionError
+from legacy_host import LegacyExecutor as Executor
 from orchpact.plugins import PluginCatalog
 from orchpact.store import PostgresStore
 from orchpact.workspace_models import WorkspaceModels
@@ -20,13 +21,13 @@ from orchpact.workspace_plugins import WorkspacePlugins
 from pg_cluster import isolated_postgres
 
 
-EXAMPLE = Path(__file__).resolve().parents[1] / "examples/report-assistant"
+EXAMPLE = Path(__file__).resolve().parents[1] / "tests/fixtures/workflows/report-assistant"
 
 
 class CanvasAuthoringTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.store = PostgresStore(cls.enterClassContext(isolated_postgres()))
+        cls.store = PostgresStore(cls.enterClassContext(isolated_postgres(legacy_metering=True)))
         cls.store.install()
 
     def setUp(self):

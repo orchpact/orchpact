@@ -14,10 +14,10 @@ from zipfile import ZipFile
 
 from orchpact.app_http import PublishedAppAPI, RequestError
 from orchpact.canvas import CanvasAPI, create_app_server
-from orchpact.executor import ExecutionError, Executor
+from orchpact.executor import ExecutionError
+from legacy_host import LegacyExecutor as Executor
 from orchpact.plugins import PluginCatalog
 from orchpact.releases import Releases
-from orchpact.report_form import supports_report_form
 from orchpact.store import PostgresStore
 from orchpact.workspace_plugins import WorkspacePlugins
 from pg_cluster import isolated_postgres
@@ -25,7 +25,9 @@ from plugin_fixture import installed_word
 from test_application_http import listening, request
 
 
-EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "report-assistant"
+EXAMPLE = Path(__file__).resolve().parents[1] / "tests/fixtures/workflows" / "report-assistant"
+_form = run_path(str(EXAMPLE / "application.py"))
+supports_report_form = _form["supports_report_form"]
 APP = "report-assistant"
 USER = "reader"
 INPUTS = {"topic": "秋季试点", "material": "材料校验已完成。", "format": "docx"}
@@ -114,13 +116,13 @@ class PublishedApplicationTests(unittest.TestCase):
             self.assertEqual(hidden.exception.status, 404)
 
     def test_published_versions_and_waiting_candidate_survive_rewiring_and_restart(self):
+        self.canvas.dispatch("POST", "/api/plugins/bind", {"alias": "word", "plugin_id": "word-export"})
         first = self.publish(self.canvas, self.source)
         self.assertEqual(first["version"], 1)
         meta = self.app.dispatch("GET", route(1), actor_id=USER)
-        self.assertEqual({p["value"]: p["available"] for p in meta["formats"]}, {"text": True, "docx": False})
+        self.assertEqual({p["value"]: p["available"] for p in meta["formats"]}, {"text": True, "docx": True})
         text = self.start(self.app, 1, "text")
         self.assertEqual(text["candidate"]["tag"], "text")
-        self.canvas.dispatch("POST", "/api/plugins/bind", {"alias": "word", "plugin_id": "word-export"})
         waiting = self.start(self.app, 1)
         expected = waiting["candidate"]["source"]["value"]["title"]
         self.assertNotEqual(expected, INPUTS["topic"])

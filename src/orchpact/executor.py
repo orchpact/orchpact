@@ -6,11 +6,12 @@ from uuid import UUID, uuid4
 
 from psycopg.types.json import Jsonb
 
-from .bindings import OfflineBinding
+from .bindings import ExternalTextBinding, OfflineBinding
 from .compiler import canonical_json, compile_workflow
 from .machine import ExecutionError, drive, initialize, resume, selected_partition
 from .model_calls import ModelCommand, digest, require_request_key
 from .review import ReviewError, validate_action
+from .schema import CompileError, TEXT_MODEL_INTERFACE, model_resource, require_plugin_models
 from .trial_sources import trial_document
 from .trial_traces import node_calls, record_offline
 from .workspace_models import WorkspaceModels, WorkspaceTextModel
@@ -47,14 +48,23 @@ def _trial_row(conn, scope, run_id, projection):
     return row
 
 
-def _binding_spec(binding, workspace_id):
-    if isinstance(binding, WorkspaceTextModel):
+def _binding_spec(binding, workspace_id, *, legacy=False):
+    if isinstance(binding, ExternalTextBinding):
         return {"interface": binding.interface, "implementation_id": binding.implementation_id,
-                "billing": "workspace_provider_account", "payer_workspace": workspace_id, "credits_per_call": 1}
+                "dispatch": "external", "connection": binding.connection.implementation_id}
+    if isinstance(binding, WorkspaceTextModel):
+        details = ({"billing": "workspace_provider_account", "payer_workspace": workspace_id,
+                    "credits_per_call": 1} if legacy else {"dispatch": "external"})
+        return {"interface": binding.interface, "implementation_id": binding.implementation_id, **details}
     if not isinstance(binding, OfflineBinding):
         raise ExecutionError("This executor requires a registered offline binding.", code="binding_unavailable")
     _identifier(binding.implementation_id, "binding implementation ID")
-    return {"interface": binding.interface, "implementation_id": binding.implementation_id, "credits_per_call": 0}
+    return {"interface": binding.interface, "implementation_id": binding.implementation_id,
+            **({"credits_per_call": 0} if legacy else {})}
+
+
+def _external(pin):
+    return pin.get("dispatch") == "external" or pin.get("billing") == "workspace_provider_account"
 
 
 def _response(run_id, state):
@@ -83,6 +93,9 @@ def _owner_view(view):
 class Executor:
     """Resolve workspace implementations and pin each run to its original payer and bindings."""
 
+    # Historical integration fixtures override this to construct pre-plugin runs.
+    allow_new_legacy_models = False
+
     def __init__(self, store, bindings, *, plugins=None, models=None):
         self.store = store
         self.bindings = dict(bindings)
@@ -91,14 +104,20 @@ class Executor:
         self.plugins = plugins if plugins is not None else WorkspacePlugins(store)
         self.models = models if models is not None else WorkspaceModels(store)
 
-    def _available(self, conn, workspace_id, program, aliases, *, snapshot=None):
+    def validate_new_definition(self, source):
+        if not self.allow_new_legacy_models:
+            require_plugin_models(source)
+
+    def _available(self, conn, workspace_id, program, aliases, *, snapshot=None, resume_run=False):
         available = {}
         resolved = {}
         for alias in aliases:
             if program["resources"][alias]["kind"] != "core.text":
                 continue
             pin = snapshot[alias] if snapshot is not None else None
-            if pin is None or pin.get("billing") == "workspace_provider_account":
+            if not self.allow_new_legacy_models and not (resume_run and pin):
+                continue
+            if pin is None or _external(pin):
                 key = pin["implementation_id"] if pin else None
                 if key not in resolved:
                     resolved[key] = self.models.resolve(conn, workspace_id, key)
@@ -109,16 +128,58 @@ class Executor:
                     continue
             if alias in self.bindings:
                 available[alias] = self.bindings[alias]
-        plugins = self.plugins.resolved(conn, workspace_id, program, aliases)
-        available.update({name: plugin.binding for name, plugin in plugins.items()})
+        plugins = self.plugins.resolved(conn, workspace_id, program, aliases, pins=snapshot)
+        for name, plugin in plugins.items():
+            binding = plugin.binding
+            if binding.interface == TEXT_MODEL_INTERFACE:
+                connection_id = (plugin.configuration or {}).get("connection")
+                if not connection_id:
+                    continue
+                connection = self.models.resolve(conn, workspace_id, connection_id)
+                if connection is None:
+                    continue
+                binding = ExternalTextBinding(binding.interface, binding.implementation_id, connection, binding.handler)
+            available[name] = binding
         return available
 
-    def available_resources(self, program, *, workspace_id):
-        """Describe current bindings for the released entry partitions. Start rechecks them under lock."""
+    def authoring_model(self, definition, workspace_id):
+        models = [name for name, spec in definition.get("resources", {}).items()
+                  if spec.get("interface") == TEXT_MODEL_INTERFACE]
+        if not models:
+            if self.allow_new_legacy_models and any(spec.get("kind") == "core.text" for spec in definition.get("resources", {}).values()):
+                return self.models.author(workspace_id) if self.models else None
+            # An empty canvas may still have an explicitly granted authoring provider.
+            models = ["writer"]
+            definition = {"types": {}, "resources": {"writer": {"kind": "plugin", "interface": TEXT_MODEL_INTERFACE,
+                                                   "effects": ["plugin.model"], "usage": "request"}}}
+        if len(models) > 1 and "writer" not in models:
+            return None
+        name = "writer" if "writer" in models else models[0]
+        with self.store.transaction() as conn:
+            return self._available(conn, workspace_id, definition, [name]).get(name)
+
+    def publication_bindings(self, conn, workspace_id, program):
+        parts = program["partitions"][program["application"]["entry"]]
+        aliases = sorted({name for part in parts for name in part["required_resources"]})
+        available = self._available(conn, workspace_id, program, aliases)
+        return self._snapshot(program, available.keys(), available, workspace_id)
+
+    def available_resources(self, program, *, workspace_id, release=None):
+        """Advertise only implementations available to this specific release."""
         parts = program["partitions"][program["application"]["entry"]]
         aliases = sorted({name for part in parts for name in part["required_resources"]})
         with self.store.transaction() as conn:
-            return set(self._available(conn, workspace_id, program, aliases))
+            pins = None
+            if release is not None:
+                row = self.store.get_release(conn, workspace_id, *release)
+                if row is None:
+                    return set()
+                pins = row["binding_snapshot"] or {}
+            if pins is None:
+                return set(self._available(conn, workspace_id, program, aliases))
+            available = self._available(conn, workspace_id, program, pins, snapshot=pins)
+            return {alias for alias, binding in available.items()
+                    if _binding_spec(binding, workspace_id, legacy="credits_per_call" in pins[alias]) == pins[alias]}
 
     def _snapshot(self, program, aliases, available, workspace_id):
         snapshot = {}
@@ -130,7 +191,7 @@ class Executor:
                 raise ExecutionError(f"请先在工作空间配置文本模型，以运行模型节点 {alias}。", code="binding_unavailable")
             if binding is None:
                 raise ExecutionError(f"工作空间 {workspace_id} 缺少可用绑定 {alias}（{interface}）。请先安装并绑定兼容的实现。", code="binding_unavailable")
-            installed = _binding_spec(binding, workspace_id)
+            installed = _binding_spec(binding, workspace_id, legacy="budget" in program)
             if installed["interface"] != interface:
                 raise ExecutionError(f"No compatible offline binding for {alias} ({interface}).",
                                      code="binding_unavailable")
@@ -140,7 +201,8 @@ class Executor:
     def _advance(self, conn, run_id, program, state, snapshot, available, workspace_id, *, trial, command=None):
         # Confirmation delivers the stored preview even if a renderer has been removed.
         bound = {alias: available[alias] for alias, original in snapshot.items()
-                 if alias in available and _binding_spec(available[alias], workspace_id) == original}
+                 if alias in available and _binding_spec(available[alias], workspace_id,
+                                                          legacy="credits_per_call" in original) == original}
         call = command.record if command is not None else None
         trace_offline = partial(record_offline, conn, run_id) if trial else None
         for accepted in drive(program, state, bound, run_id, invoke_model=call, trace_offline=trace_offline):
@@ -170,11 +232,12 @@ class Executor:
         _identifier(actor_id, "actor")
         with self.store.transaction() as conn:
             release_id = None
+            release_pins = None
             if release is not None:
                 row = self.store.get_release(conn, workspace_id, *release)
                 if row is None:
                     raise ExecutionError("未找到该应用版本。", code="not_found")
-                program, release_id = row["program"], row["release_id"]
+                program, release_id, release_pins = row["program"], row["release_id"], row["binding_snapshot"] or {}
             state = initialize(program, inputs)
             fingerprint = digest([release, program["program_sha256"], state["inputs"]])
             previous = None
@@ -183,20 +246,34 @@ class Executor:
                 identity = (workspace_id, actor_id, request_key)
                 conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (canonical_json(identity),))
                 previous = conn.execute("""
-                    SELECT run_id::text, fingerprint, response FROM orchpact_start_commands
-                    WHERE workspace_id=%s AND owner_id=%s AND request_key=%s
+                    SELECT c.run_id::text, c.fingerprint, c.response, r.trial_source->'presentation' AS presentation
+                    FROM orchpact_start_commands c JOIN orchpact_runs r USING (run_id)
+                    WHERE c.workspace_id=%s AND c.owner_id=%s AND c.request_key=%s
                 """, identity).fetchone()
             if previous:
                 if previous["fingerprint"] != fingerprint:
                     raise ExecutionError("此启动请求键已用于其他输入或版本。", code="idempotency_conflict")
+                if source is not None and previous["presentation"] != source.get("presentation"):
+                    raise ExecutionError("此试运行请求键已用于另一版页面呈现。", code="idempotency_conflict")
                 if previous["response"] is not None:
                     return previous["response"]
                 run_id = previous["run_id"]
             else:
+                try:
+                    self.validate_new_definition(program)
+                except CompileError as error:
+                    raise ExecutionError(str(error), code="binding_unavailable") from error
                 aliases = selected_partition(program, program["application"]["entry"], state["inputs"])["required_resources"]
-                available = self._available(conn, workspace_id, program, aliases)
+                if release_pins is not None:
+                    missing = sorted(set(aliases) - release_pins.keys())
+                    if missing:
+                        raise ExecutionError("此发布版本未固定所需绑定：" + "、".join(missing)
+                                             + "。请使用相应绑定重新试运行并发布新版本。", code="binding_unavailable")
+                available = self._available(conn, workspace_id, program, aliases, snapshot=release_pins)
                 snapshot = self._snapshot(program, aliases, available, workspace_id)
-                remote = any(pin.get("billing") == "workspace_provider_account" for pin in snapshot.values())
+                if release_pins is not None and any(pin != release_pins[name] for name, pin in snapshot.items()):
+                    raise ExecutionError("此版本的插件绑定已变更或撤权。", code="binding_unavailable")
+                remote = any(_external(pin) for pin in snapshot.values())
                 if remote:
                     require_request_key(request_key)
                 run_id = str(uuid4())
@@ -221,9 +298,9 @@ class Executor:
             if cached["response"] is not None:
                 return cached["response"]
             program, snapshot = run["program"], run["bindings"]
-            available = self._available(conn, workspace_id, program, snapshot, snapshot=snapshot)
+            available = self._available(conn, workspace_id, program, snapshot, snapshot=snapshot, resume_run=True)
             command = ModelCommand(self.store, workspace_id, actor_id, run_id + ":start", fingerprint,
-                                   run_id, program["budget"]["max_credits"], trace_trial=release is None)
+                                   run_id, program.get("budget", {}).get("max_credits"), trace_trial=release is None)
             view = _owner_view(self._advance(conn, run_id, program, run["state"], snapshot, available,
                                              workspace_id, trial=release is None, command=command))
             conn.execute("UPDATE orchpact_start_commands SET response=%s WHERE run_id=%s", (Jsonb(view), run_id))
@@ -315,7 +392,7 @@ class Executor:
                              "program->'instructions' AS instructions, program->'resources' AS resources")
         nodes = [{"workflow": ins["workflow"], "node": ins["node"]} for ins in row["instructions"]
                  if ins["op"] == "CALL" and "callee_pc" not in ins
-                 and row["resources"][ins["operand"]["target"]]["kind"] == "core.text"]
+                 and model_resource(row["resources"][ins["operand"]["target"]])]
         return {"run_id": run_id, "nodes": nodes}
 
     def trial_trace(self, run_id, *, workspace_id, actor_id, app_id, workflow, node):
@@ -363,13 +440,23 @@ class Executor:
                                             action, actor_id=actor_id, channel=channel, granted_role=role)
             except ReviewError as error:
                 raise ExecutionError(str(error), code=error.code) from error
+            if "task" in wait:
+                task = wait["task"]
+                alias = task["channel"]
+                channels = self.plugins.resolved(conn, workspace_id, program, [alias], pins=run["bindings"])
+                provider = channels.get(alias)
+                if provider is None or provider.binding.implementation_id != run["bindings"][alias]["implementation_id"]:
+                    raise ExecutionError(f"{alias}: 原待办渠道未安装或已撤权。", code="binding_unavailable")
+                reply = provider.binding.receive_task(reference=task["reference"], action=deepcopy(action))
+                if reply != action:
+                    raise ExecutionError("待办渠道的回执与用户提交的决定不一致。", code="invalid_task_reply")
             # A reviewer can authorize a transition, but only the run's original payer
             # may be charged. Bind recoverable provider effects to the deciding actor too.
             command = ModelCommand(self.store, workspace_id, run["owner_id"], run_id + ":" + wait["binding"]["wait_id"],
                                    digest([channel, action] if owner else [actor_id, channel, action]), run_id,
-                                   program["budget"]["max_credits"], trace_trial=release is None)
+                                   program.get("budget", {}).get("max_credits"), trace_trial=release is None)
             try:
-                remote = any(pin.get("billing") == "workspace_provider_account" for pin in run["bindings"].values())
+                remote = any(_external(pin) for pin in run["bindings"].values())
                 if remote:
                     command = command.wait_action(conn, actor_id=actor_id, request_key=request_key,
                                                   retry_failed=retry_failed)
@@ -378,7 +465,8 @@ class Executor:
                 resume(program, state, validated)
                 event_id = state["event"]["event_id"]
                 self.store.close_wait(conn, run_id, wait["binding"], validated, event_id=event_id)
-                available = self._available(conn, workspace_id, program, run["bindings"], snapshot=run["bindings"])
+                available = self._available(conn, workspace_id, program, run["bindings"], snapshot=run["bindings"],
+                                            resume_run=True)
                 view = self._advance(conn, run_id, program, state, run["bindings"], available, workspace_id,
                                      trial=release is None, command=command)
             except ValueError as error:

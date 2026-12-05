@@ -7,7 +7,7 @@ from pathlib import Path
 from orchpact.app_http import PublishedAppAPI
 from orchpact.bindings import OfflineBinding
 from orchpact.canvas import CanvasAPI
-from orchpact.executor import Executor
+from legacy_host import LegacyExecutor as Executor
 from orchpact.plugins import PluginCatalog
 from orchpact.releases import Releases
 from orchpact.store import PostgresStore
@@ -16,7 +16,7 @@ from pg_cluster import isolated_postgres
 from plugin_fixture import installed_plugin
 
 ROOT = Path(__file__).resolve().parents[1]
-EXAMPLE = ROOT / "examples/doc08-review"
+EXAMPLE = ROOT / "tests/fixtures/workflows/doc08-review"
 APP = "doc08-review"
 ROLE = "recovery_reviewer"
 AUTHOR = "/api/applications/" + APP
@@ -25,14 +25,14 @@ AUTHOR = "/api/applications/" + APP
 @contextmanager
 def doc08_host(workspace="report-demo"):
     with ExitStack() as stack:
-        dsn = stack.enter_context(isolated_postgres())
+        dsn = stack.enter_context(isolated_postgres(legacy_metering=True))
         site = stack.enter_context(installed_plugin("doc08-word", source_dir=EXAMPLE / "word-plugin"))
         store = PostgresStore(dsn)
         store.install()
         provider = OfflineBinding("core.text", "test-request@1", lambda *, prompt, args: {
             "message": f'请补交{args["project"]}的演练记录、恢复结果和证据编号。'})
         engine = Executor(store, {"writer": provider}, plugins=WorkspacePlugins(store, PluginCatalog(paths=[site])))
-        builtin = json.loads((ROOT / "examples/report-assistant/workflow.json").read_bytes())
+        builtin = json.loads((ROOT / "tests/fixtures/workflows/report-assistant/workflow.json").read_bytes())
         editor = CanvasAPI(builtin, engine, workspace_id=workspace, actor_id="local-owner")
         definition = editor.dispatch("POST", "/api/applications/import", {
             "id": APP, "document": (EXAMPLE / (APP + ".orchflow")).read_text(encoding="utf-8")})["definition"]

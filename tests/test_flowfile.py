@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def source_for(app):
-    return json.loads((ROOT / "examples" / app / "workflow.json").read_text(encoding="utf-8"))
+    return json.loads((ROOT / "tests/fixtures/workflows" / app / "workflow.json").read_text(encoding="utf-8"))
 
 
 ECHO = """orchflow 1
@@ -42,7 +42,7 @@ class WorkflowFileTests(unittest.TestCase):
                     source = source_for(app)
                     original = compile_workflow(source)
                     document = render(source)
-                    example = ROOT / "examples" / app / (app + ".orchflow")
+                    example = ROOT / "tests/fixtures/workflows" / app / (app + ".orchflow")
                     self.assertEqual(example.read_bytes(), document.encode("utf-8"))
                     restored = parse(document)
                     self.assertEqual(restored, source)
@@ -156,7 +156,7 @@ class WorkflowFileCLITests(unittest.TestCase):
         )
 
     def test_export_import_compile_and_refuse_existing_destinations(self):
-        original = ROOT / "examples/meeting-actions/workflow.json"
+        original = ROOT / "tests/fixtures/workflows/meeting-actions/workflow.json"
         flowfile = self.root / "会议.orchflow"
         restored = self.root / "会议.json"
         exported = self.cli("export", original, "-o", flowfile)

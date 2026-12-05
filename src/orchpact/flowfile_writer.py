@@ -77,6 +77,8 @@ def _node_lines(name, node):
     elif "AWAIT" in node:
         body = node["AWAIT"]
         lines.append(f"{inside}AWAIT {_atom(body['form'])} {_value(body['subject'], inside)}")
+        if "channel" in body:
+            lines.append(inside + "  channel " + _atom(body["channel"]))
         if "interaction" in body:
             lines.append(inside + "  interaction " + _value(body["interaction"], inside + "  "))
     elif "ACCEPT" in node:
@@ -121,13 +123,20 @@ def render(source: dict) -> str:
     """Serialize a validated source; prompts, optional fields and ordered lists survive exactly."""
     if source.get("format") != "orchpact.v1":
         raise ValueError("Expected an orchpact.v1 source definition")
-    app = source["application"]
+    is_plugin = "plugin" in source
+    app = source["plugin"] if is_plugin else source["application"]
     fields = {key: value for key, value in app.items() if key != "id"}
     sections = [
         "orchflow 1",
-        _declaration("app " + _atom(app["id"]), fields, ("title", "entry", "input_labels")),
-        _declaration("budget", source["budget"], ("payer", "scope", "max_credits")),
+        _declaration(("plugin " if is_plugin else "app ") + _atom(app["id"]), fields,
+                     ("title", "entry", "input_labels", "exports")),
     ]
+    for alias, spec in sorted(source.get("imports", {}).items()):
+        sections.append(_declaration("use " + _atom(alias), spec, ("package", "export", "digest")))
+    if "budget" in source:
+        sections.append(_declaration("budget", source["budget"], ("payer", "scope", "max_credits")))
+    if "presentation" in source:
+        sections.append(_declaration("presentation", source["presentation"], ("version", "theme", "layout", "fields")))
     for name, spec in sorted(source["types"].items()):
         sections.append(_declaration("type " + _atom(name), spec, ("tag", "source", "payload")))
     for name, spec in sorted(source["resources"].items()):
@@ -139,7 +148,7 @@ def render(source: dict) -> str:
         sections.append(_declaration("review", source["review"], ("actor", "subjects", "bind", "actions")))
     if "policies" in source:
         sections.append(_declaration("policies", source["policies"]))
-    for name in sorted(source["workflows"], key=lambda item: (item != app["entry"], item)):
+    for name in sorted(source["workflows"], key=lambda item: (item != app.get("entry"), item)):
         sections.append(_flow(name, source["workflows"][name]))
     document = "\n\n".join(sections) + "\n"
     try:

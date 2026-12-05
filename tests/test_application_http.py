@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 from http.client import HTTPConnection
+from pathlib import Path
 from http.cookies import SimpleCookie
 import json
 import re
@@ -18,6 +19,7 @@ API = "/api" + PAGE
 
 @contextmanager
 def listening(server):
+    server.frontend_dir = Path(__file__).resolve().parents[1] / "frontend/src/orchpact_frontend/assets"
     with server:
         thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02})
         thread.start()
@@ -115,3 +117,21 @@ class ApplicationHTTPTests(unittest.TestCase):
                         {**reader, "Origin": f"http://127.0.0.1:{self.author_port}"}):
             self.assertEqual(request(self.app_port, API + "/runs", body={}, headers=headers)[0], 403)
         self.app.dispatch.assert_not_called()
+
+    def test_headless_session_keeps_origin_and_actor_boundaries(self):
+        from unittest.mock import patch
+        # Simulate a core-only installation even on a developer machine with the UI installed.
+        with patch("orchpact.web_assets.files", side_effect=ModuleNotFoundError):
+            with create_app_server(self.app) as server:
+                with listening(server) as port:
+                    server.frontend_dir = None
+                    with patch.dict("os.environ", {"ORCHPACT_FRONTEND_DIR": ""}):
+                        self.assertEqual(request(port, PAGE)[0], 503)
+                        status, headers, data = request(port, "/api/session")
+                        self.assertEqual(status, 200)
+                        session = json.loads(data)
+                        self.assertEqual(session["surface"], "app")
+                        reader = {"Cookie": headers["Set-Cookie"].split(";")[0], "X-App-Token": session["token"]}
+                        self.assertEqual(request(port, API + "/runs", headers=reader, body={"inputs": {}})[0], 200)
+                        self.assertEqual(request(port, "/api/session", headers={"Origin": "https://other.example"})[0], 403)
+                        self.assertEqual(request(port, "/api/workflow", headers=reader)[0], 404)

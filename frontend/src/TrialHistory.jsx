@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { History, PackageCheck, RotateCcw, X } from 'lucide-react';
-import { Act, Mini, SelectField, api, flowLabel, nodeNames } from './shared.jsx';
+import { Act, Mini, SelectField, api, flowLabel } from './shared.jsx';
 import ReleaseDialog from './ReleaseDialog.jsx';
 import TrialExport from './TrialExport.jsx';
 
@@ -125,7 +125,7 @@ function Comparison({ before, after, unavailable }) {
   </div>;
 }
 
-export default function TrialHistory({ appId, title = '报告助手', preferredNode, onReuse, close }) {
+export default function TrialHistory({ appId, title = appId, preferredNode, onReuse, close }) {
   const dialog = useRef(null);
   const reuseRequest = useRef(null);
   const [page, setPage] = useState({ cursor: null });
@@ -231,7 +231,7 @@ export default function TrialHistory({ appId, title = '报告助手', preferredN
         {runs.length === 1 && <p className="hint">再次试运行后，可在此对照两次模型调用。</p>}
         {node ? <>
           <div className="trial-node"><SelectField label="对比节点" value={node}
-            options={[...nodes].map(([value, item]) => ({ value, label: flowLabel(item.workflow) + ' / ' + (nodeNames[item.node] || item.node) }))}
+            options={[...nodes].map(([value, item]) => ({ value, label: flowLabel(item.workflow) + ' / ' + item.node }))}
             onChange={setChosenNode} /></div>
           <Comparison before={before.call} after={after.call} unavailable={unavailable} />
         </> : !beforeNodes.loading && !afterNodes.loading && !beforeNodes.error && !afterNodes.error &&

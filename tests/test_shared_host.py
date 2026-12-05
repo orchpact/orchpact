@@ -1,4 +1,5 @@
 """Shared workspace authentication and global quota use a disposable PostgreSQL cluster."""
+from runpy import run_path
 
 from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPConnection
@@ -14,18 +15,21 @@ from urllib.parse import urlencode
 from orchpact.app_http import PublishedAppAPI
 from orchpact.canvas import CanvasAPI, create_app_server, create_server
 from orchpact.compiler import compile_workflow
-from orchpact.executor import ExecutionError, Executor
+from orchpact.executor import ExecutionError
+from legacy_host import LegacyExecutor as Executor
 from orchpact.hosting import WorkspaceAccess
 from orchpact.model_calls import authoring_binding
 from orchpact.releases import Releases
-from orchpact.report_form import report_form, supports_report_form
 from orchpact.store import PostgresStore
 from orchpact.workspace_models import ModelError, ModelRequestRejected, WorkspaceModels, WorkspaceTextModel
 from pg_cluster import isolated_postgres
 from test_application_http import listening, request
 
 
-SOURCE = Path(__file__).resolve().parents[1] / "examples/report-assistant/workflow.json"
+SOURCE = Path(__file__).resolve().parents[1] / "tests/fixtures/workflows/report-assistant/workflow.json"
+_form = run_path(str(SOURCE.parent / "application.py"))
+report_form = _form["report_form"]
+supports_report_form = _form["supports_report_form"]
 PAGE = "/apps/report-assistant/v/1"
 API = "/api" + PAGE
 AUTHOR = {"Host": "author.test", "Origin": "https://author.test"}
@@ -47,7 +51,7 @@ def login(port, headers, code, target):
 class SharedHostTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.store = PostgresStore(cls.enterClassContext(isolated_postgres()), require_model_quota=True)
+        cls.store = PostgresStore(cls.enterClassContext(isolated_postgres(legacy_metering=True)), require_model_quota=True)
         cls.store.install()
 
     def setUp(self):

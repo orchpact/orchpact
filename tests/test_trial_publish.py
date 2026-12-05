@@ -13,13 +13,14 @@ from orchpact.app_http import RequestError
 from orchpact.bindings import OfflineBinding
 from orchpact.canvas import CanvasAPI
 from orchpact.compiler import compile_workflow
-from orchpact.executor import ExecutionError, Executor
+from orchpact.executor import ExecutionError
+from legacy_host import LegacyExecutor as Executor
 from orchpact.machine import initialize
 from orchpact.store import PostgresStore
 from pg_cluster import isolated_postgres
 
 
-EXAMPLE = Path(__file__).resolve().parents[1] / "examples/report-assistant/workflow.json"
+EXAMPLE = Path(__file__).resolve().parents[1] / "tests/fixtures/workflows/report-assistant/workflow.json"
 INPUTS = {"topic": "离线调查", "material": "仅供本次预览的材料。", "format": "text"}
 
 

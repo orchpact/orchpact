@@ -10,7 +10,7 @@ from orchpact.compiler import compile_workflow
 from orchpact.machine import drive, initialize
 
 
-EXAMPLE = Path(__file__).resolve().parents[1] / "examples/report-assistant"
+EXAMPLE = Path(__file__).resolve().parents[1] / "tests/fixtures/workflows/report-assistant"
 ADAPTER = run_path(str(EXAMPLE / "author_model.py"))
 SOURCE = json.loads((EXAMPLE / "workflow.json").read_text(encoding="utf-8"))
 

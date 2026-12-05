@@ -7,10 +7,11 @@ from uuid import UUID, uuid4
 
 from psycopg.types.json import Jsonb
 
+from .bindings import EffectContext, ExternalTextBinding
 from .compiler import canonical_json
-from .hosting import reserve_workspace_credit
 from .machine import ExecutionError, _check_value
 from .trial_traces import RemoteExchange
+from .schema import model_resource
 from .workspace_models import ModelError, ModelRequestRejected, ModelResponseInvalid
 
 
@@ -43,12 +44,30 @@ CREATE TABLE IF NOT EXISTS orchpact_model_calls (
     completed boolean NOT NULL DEFAULT false,
     UNIQUE (workspace_id, owner_id, purpose, boundary, location),
     FOREIGN KEY (run_id, owner_id) REFERENCES orchpact_runs (run_id, owner_id),
-    CHECK ((purpose = 'author' AND run_id IS NULL AND reserved_credits IS NULL)
-           OR (purpose = 'runtime' AND run_id IS NOT NULL AND reserved_credits IS NOT NULL AND reserved_credits = 1)),
+    CONSTRAINT orchpact_call_scope CHECK (
+        (purpose = 'author' AND run_id IS NULL AND reserved_credits IS NULL)
+        OR (purpose = 'runtime' AND run_id IS NOT NULL AND (reserved_credits IS NULL OR reserved_credits = 1))),
     CHECK (completed = (result IS NOT NULL)),
     CHECK (failure_code IS NULL OR completed AND jsonb_typeof(result) = 'string'),
     CHECK (provider_receipt IS NULL OR completed AND failure_code IS NULL)
 );
+-- The original V1 check required even an unmetered runtime request to reserve
+-- one credit. Relax that exact check in place, retaining every immutable receipt.
+DO $$
+DECLARE old_scope name;
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='orchpact_model_calls'::regclass
+                   AND conname='orchpact_call_scope') THEN
+        SELECT conname INTO STRICT old_scope FROM pg_constraint
+        WHERE conrelid='orchpact_model_calls'::regclass AND contype='c'
+          AND pg_get_constraintdef(oid) LIKE '%reserved_credits IS NOT NULL%';
+        EXECUTE format('ALTER TABLE orchpact_model_calls DROP CONSTRAINT %I', old_scope);
+        ALTER TABLE orchpact_model_calls ADD CONSTRAINT orchpact_call_scope CHECK (
+            (purpose = 'author' AND run_id IS NULL AND reserved_credits IS NULL)
+            OR (purpose = 'runtime' AND run_id IS NOT NULL AND (reserved_credits IS NULL OR reserved_credits = 1)));
+    END IF;
+END
+$$;
 ALTER TABLE orchpact_model_calls ADD COLUMN IF NOT EXISTS verified_failure jsonb
     CHECK (verified_failure IS NULL OR (
         completed AND failure_code IS NOT NULL AND provider_receipt IS NULL
@@ -213,14 +232,11 @@ class ModelCommand:
                     if prior["input_fingerprint"] != fingerprint:
                         raise ExecutionError("重试时，已保存的模型结果与当前输入不匹配。", code="idempotency_conflict")
                     return prior["result"]
-            if self.run_id:
-                # Executor holds the run lock across dispatch. All descendants share this reservation limit.
-                used = conn.execute("SELECT COALESCE(sum(reserved_credits), 0) AS n FROM orchpact_model_calls "
-                                    "WHERE run_id=%s AND failure_code IS DISTINCT FROM 'model_request_rejected'",
-                                    (self.run_id,)).fetchone()["n"]
-                if used >= self.max_credits:
-                    raise ExecutionError("此实例的模型调用预算已用完。", code="budget_exceeded")
-            reserve_workspace_credit(conn, self.workspace_id, required=self.store.require_model_quota)
+            reserved = None
+            if model.interface == "core.text" and (self.max_credits is not None or not self.run_id):
+                from .legacy_metering import policy
+                reserved = policy().reserve(conn, workspace=self.workspace_id, run_id=self.run_id,
+                                            max_credits=self.max_credits, require_workspace_quota=self.store.require_model_quota)
             call_id = str(uuid4())
             conn.execute("""
                 INSERT INTO orchpact_model_calls (workspace_id, owner_id, purpose, boundary, location, call_id,
@@ -228,7 +244,7 @@ class ModelCommand:
                     action_key_fingerprint, retry_of)
                 VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
             """, (*key, call_id, self.run_id, self.command_fingerprint, fingerprint, model.implementation_id,
-                  1 if self.run_id else None, self.action_key_fingerprint, self.retry_of))
+                  reserved, self.action_key_fingerprint, self.retry_of))
             # Commit the reservation before sending. The connection's session lock also
             # prevents an operator from settling the call while this process can send it.
             conn.execute("SELECT pg_advisory_lock(hashtextextended(%s, 0))", (_dispatch_lock(call_id),))
@@ -262,7 +278,8 @@ class ModelCommand:
             model = replace(model, observe_reply=exchange.observe)
         fingerprint = digest([model.implementation_id, prompt, args, output_type])
         def generate(key):
-            result = model.invoke_record(prompt=prompt, args=args, output_type=output_type, types=types, request_key=key)
+            provider = self.dispatch_binding(model, key)
+            result = provider.invoke_record(prompt=prompt, args=args, output_type=output_type, types=types, request_key=key)
             try:
                 _check_value({"types": types}, result, output_type)
             except ExecutionError as error:
@@ -272,6 +289,11 @@ class ModelCommand:
         prior_locations = tuple(canonical_json([attempt, location]) for attempt in self.previous_attempts)
         return self.invoke(model, canonical_json([self.command_fingerprint, location]), fingerprint, generate,
                            exchange=exchange, prior_locations=prior_locations)
+
+    def dispatch_binding(self, model, call_id):
+        if isinstance(model, ExternalTextBinding):
+            return replace(model, effect_context=EffectContext(self.workspace_id, self.owner_id, self.run_id, call_id))
+        return model
 
 
 class _AuthoringBinding:
@@ -284,7 +306,7 @@ class _AuthoringBinding:
     def invoke(self, *, prompt, args):
         fingerprint = digest([prompt, args])
         command = ModelCommand(self.store, self.workspace_id, self.owner_id, self.key, fingerprint)
-        return command.invoke(self.model, "parse", fingerprint, lambda key: self.model.invoke(
+        return command.invoke(self.model, "parse", fingerprint, lambda key: command.dispatch_binding(self.model, key).invoke(
             prompt=prompt, args=args, request_key=key))
 
 
@@ -330,7 +352,7 @@ def _reconciled_result(row, result):
         instruction = program["instructions"][pc]
         operand = instruction["operand"]
         if instruction["pc"] != pc or instruction["op"] != "CALL" or (
-            program["resources"][operand["target"]]["kind"] != "core.text"
+            not model_resource(program["resources"][operand["target"]])
         ):
             raise ValueError
         output = operand["result"]["type"]

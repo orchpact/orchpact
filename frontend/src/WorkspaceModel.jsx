@@ -65,7 +65,7 @@ export default function WorkspaceModel({ workspace, apply, close }) {
       <div className="dialog-content">
         {saved ? (
           <form onSubmit={save} onChange={() => { setConfirmed(false); setError(''); }}>
-            <p className="model-scope">流程解析、提纲、出稿和修订共用这份配置。已开始的报告沿用启动时的模型版本。</p>
+            <p className="model-scope">保存后，在「工作空间插件」中将文本模型绑定到此连接版本。</p>
             <label className="field">模型服务地址
               <input required type="url" autoComplete="off" spellCheck={false} value={endpoint}
                 disabled={busy} placeholder="http://127.0.0.1:8000/v1/chat/completions"

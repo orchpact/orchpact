@@ -11,21 +11,6 @@ import {
 } from 'lucide-react';
 import { Button } from './components/ui/button';
 
-const names = { 'report@3': '主流程', 'write@2': '撰写子流程', 'revise@2': '修订子流程' };
-export const nodeNames = {
-  start: '撰写初稿',
-  choose: '交付格式',
-  wait_text: '文本预览',
-  render: '生成 Word',
-  wait_word: 'Word 预览',
-  route: '审阅动作',
-  rewrite: '修订稿件',
-  accept: '确认定稿',
-  done: '返回结果',
-  outline: '列提纲',
-  compose: '撰写稿件',
-  edit: '修改稿件',
-};
 export const kindInfo = {
   subflow: ['子流程', Workflow],
   plugin: ['插件', Box],
@@ -35,17 +20,20 @@ export const kindInfo = {
   accept: ['验收', ClipboardCheck],
   return: ['返回', ArrowUpRight],
 };
-export const flowLabel = (id) => names[id] || id;
-export const nodeLabel = (node) => node.data.interactionLabel || nodeNames[node.id] || node.data.title || node.id;
+export const flowLabel = (id) => id;
+export const nodeLabel = (node) => node.data.interactionLabel || node.data.title || node.id;
 export const locName = (loc) => (loc.branch == null ? loc.node + '.next' : loc.node + '.' + loc.branch);
 export const edgeName = (edge) => locName(edge.data.locator) + ' → ' + edge.target;
 
-export function download(blob, filename) {
-  const url = URL.createObjectURL(blob);
+export function downloadUrl(url, filename) {
   const a = Object.assign(document.createElement('a'), { href: url, download: filename });
   document.body.append(a);
   a.click();
   a.remove();
+}
+export function download(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  downloadUrl(url, filename);
   setTimeout(() => URL.revokeObjectURL(url), 1500);
 }
 export async function api(path, body, tokenScope = 'canvas', signal) {

@@ -1,0 +1,13 @@
+[project]
+name = "orchpact-local-inbox"
+version = "1.0.0"
+description = "Workspace-local form and review task channel for Orchpact"
+requires-python = ">=3.11"
+dependencies = ["orchpact>=0.1.0.dev1,<0.2"]
+
+[project.entry-points."orchpact.plugins"]
+local-inbox = "orchpact_local_inbox:provide"
+
+[build-system]
+requires = ["uv_build>=0.13.6,<0.14"]
+build-backend = "uv_build"

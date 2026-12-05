@@ -33,7 +33,7 @@ def add_commands(commands):
             option.add_argument("--surface", required=True, choices=SURFACES)
         if name == "revoke":
             option.add_argument("--session-id", required=True)
-    quota = operations.add_parser("quota", help="Set or inspect the cumulative model call limit")
+    quota = operations.add_parser("legacy-quota", help="Maintain existing limits for legacy metered workflows")
     actions = quota.add_subparsers(dest="action", required=True)
     for name in ("set", "show"):
         option = actions.add_parser(name)
@@ -42,7 +42,7 @@ def add_commands(commands):
             option.add_argument("--credits", required=True, type=int)
 
     serve = commands.add_parser("serve", help="Run a shared workspace behind a TLS reverse proxy")
-    serve.add_argument("--definition", required=True, type=Path)
+    serve.add_argument("--definition", type=Path, help="Optional workspace starter workflow")
     serve.add_argument("--workspace", required=True)
     serve.add_argument("--author-origin", required=True)
     serve.add_argument("--app-origin", required=True)
@@ -50,11 +50,11 @@ def add_commands(commands):
     serve.add_argument("--app-port", default=8766, type=int)
 
 
-def _store(*, require_model_quota=False):
+def _store():
     dsn = os.getenv("ORCHPACT_DATABASE_URL")
     if not dsn:
         raise ValueError("共享部署需要专用数据库连接 ORCHPACT_DATABASE_URL。")
-    return PostgresStore(dsn, require_model_quota=require_model_quota)
+    return PostgresStore(dsn)
 
 
 def execute(options):
@@ -70,7 +70,7 @@ def execute(options):
         else:
             access.revoke(options.principal)
         result = {"operation": options.action, "principal": options.principal}
-    elif operation == "quota":
+    elif operation == "legacy-quota":
         result = access.quota(getattr(options, "credits", None))
     elif options.action == "issue":
         result = access.issue(options.principal, options.surface)
@@ -83,13 +83,15 @@ def execute(options):
 
 
 def serve(options, definition, program):
-    from .app_http import PublishedAppAPI, uses_interactions
+    from .app_http import PublishedAppAPI
     from .canvas import CanvasAPI, create_app_server, create_server
     from .executor import Executor
     from .releases import Releases
-    from .report_form import report_form, supports_report_form
     from .workspace_models import WorkspaceModels
+    from .schema import require_plugin_models
 
+    if definition is not None:
+        require_plugin_models(definition)
     author_host = https_origin(options.author_origin)[0]
     app_host = https_origin(options.app_origin)[0]
     if author_host == app_host:
@@ -97,23 +99,19 @@ def serve(options, definition, program):
     if any(not 0 <= port <= 65535 for port in (options.author_port, options.app_port)):
         raise ValueError("监听端口须在 0 至 65535 之间。")
     directory = os.getenv("ORCHPACT_MODEL_SECRET_DIR")
-    if not directory or not Path(directory).is_absolute():
-        raise ValueError("共享部署需要将 ORCHPACT_MODEL_SECRET_DIR 设置为专用目录的绝对路径。")
-    store = _store(require_model_quota=True)
+    if directory is not None and not Path(directory).is_absolute():
+        raise ValueError("ORCHPACT_MODEL_SECRET_DIR 应使用专用目录的绝对路径。")
+    store = _store()
     access = WorkspaceAccess(store, options.workspace)
     store.install()
-    if not access.ready():
-        raise ValueError("共享服务启动前需要用 host quota set 设置工作空间累计模型额度。")
 
-    models = WorkspaceModels(store, secret_dir=directory)
+    models = WorkspaceModels(store, secret_dir=directory, local_secrets=False)
     executor = Executor(store, {}, models=models)
-    app_id = definition["application"]["id"]
-    report = supports_report_form(program) and not uses_interactions(program)
+    app_id = definition["application"]["id"] if definition is not None else None
     public = PublishedAppAPI(Releases(executor), executor, workspace_id=options.workspace,
-                             app_id=app_id, form=report_form,
-                             form_supports=supports_report_form)
+                             app_id=app_id, form=None)
     editor = CanvasAPI(definition, executor, workspace_id=options.workspace, actor_id="unavailable",
-                       app_origin=options.app_origin, can_manage_resources=False, generic_trials=not report)
+                       app_origin=options.app_origin, can_manage_resources=False, generic_trials=True)
 
     def terminate(*_):
         raise KeyboardInterrupt

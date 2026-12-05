@@ -13,21 +13,22 @@ from unittest.mock import patch
 
 from orchpact.__main__ import main
 from orchpact.compiler import compile_workflow
-from orchpact.executor import ExecutionError, Executor
+from orchpact.executor import ExecutionError
+from legacy_host import LegacyExecutor as Executor
 from orchpact.model_calls import authoring_binding, reconcile_model_failure, reconcile_model_result
 from orchpact.store import PostgresStore
 from orchpact.workspace_models import ModelError, ModelRequestRejected, ModelResponseInvalid, WorkspaceModels, WorkspaceTextModel
 from pg_cluster import isolated_postgres
 
 
-SOURCE = Path(__file__).resolve().parents[1] / "examples/report-assistant/workflow.json"
+SOURCE = Path(__file__).resolve().parents[1] / "tests/fixtures/workflows/report-assistant/workflow.json"
 INPUTS = {"topic": "研发", "material": "回归完成", "format": "text"}
 
 
 class ModelReceiptTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.dsn = cls.enterClassContext(isolated_postgres())
+        cls.dsn = cls.enterClassContext(isolated_postgres(legacy_metering=True))
         cls.store = PostgresStore(cls.dsn)
         cls.store.install()
 

@@ -15,18 +15,20 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def main():
     with ExitStack() as stack:
-        dsn = stack.enter_context(isolated_postgres())
+        dsn = stack.enter_context(isolated_postgres(legacy_metering=True))
         site = stack.enter_context(installed_plugin("action-owner-check"))
+        model_site = stack.enter_context(installed_plugin("text-model"))
         model = stack.enter_context(report_model())
         temp = Path(stack.enter_context(TemporaryDirectory()))
         # Keep plugins installed in the contributor's interpreter out of discovery.
         # Load only the packaged test wheel and this checkout in the disposable host.
         venv = temp / "venv"
         env = dict(os.environ, ORCHPACT_DEMO_DATABASE_URL=dsn, ORCHPACT_MODEL_SECRET_DIR=str(temp / "secrets"),
-                   UV_PROJECT_ENVIRONMENT=str(venv), PYTHONPATH=os.pathsep.join([str(ROOT / "src"), site]))
+                   ORCHPACT_FRONTEND_DIR=str(ROOT / "frontend/src/orchpact_frontend/assets"),
+                   UV_PROJECT_ENVIRONMENT=str(venv), PYTHONPATH=os.pathsep.join([str(ROOT / "src"), site, model_site, os.environ["PYTHONPATH"]]))
         subprocess.run(["uv", "sync", "--offline", "--frozen", "--no-install-project", "--python", sys.executable],
                        cwd=ROOT, env=env, check=True)
-        service = subprocess.Popen([venv / "bin/python", "-B", "examples/report-assistant/canvas.py", "--port", "0"],
+        service = subprocess.Popen([venv / "bin/python", "-B", "tests/fixtures/workflows/report-assistant/canvas.py", "--port", "0"],
                                    cwd=ROOT, env=env, stdout=subprocess.PIPE, text=True)
         try:
             canvas = service.stdout.readline().strip().removeprefix("Orchpact canvas: ")

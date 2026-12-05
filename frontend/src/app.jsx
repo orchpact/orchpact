@@ -30,9 +30,10 @@ import { graphFor, connectPorts, edgeId, canDrawDraft } from './graph.mjs';
 import { flowLabel, download, api, Act, Mini } from './shared.jsx';
 import Board from './Board.jsx';
 import Inspector from './Inspector.jsx';
-import RunDialog from './RunDialog.jsx';
 import GenericTrialDialog from './GenericTrialDialog.jsx';
 import TrialHistory from './TrialHistory.jsx';
+import WorkflowLibraries from './WorkflowLibraries.jsx';
+import PresentationEditor from './PresentationEditor.jsx';
 import TextWorkbench from './TextWorkbench.jsx';
 import { WorkspaceApps } from './WorkspaceApps.jsx';
 import ParseDialog from './ParseDialog.jsx';
@@ -63,7 +64,7 @@ function writeCache(key, value) {
   }
 }
 
-function Workbench({ original, initialCatalog, parser: initialParser, genericTrials }) {
+function Workbench({ original, initialCatalog, parser: initialParser }) {
   const [parser, setParser] = useState(initialParser);
   const [catalog, setCatalog] = useState(initialCatalog);
   const [refreshing, setRefreshing] = useState(false);
@@ -94,7 +95,7 @@ function Workbench({ original, initialCatalog, parser: initialParser, genericTri
   const [flow, setFlow] = useState(def.application.entry),
     [choice, setChoice] = useState({
       type: 'node',
-      id: def.workflows[flow].nodes.render ? 'render' : def.workflows[flow].entry,
+      id: def.workflows[flow].entry,
     });
   const [layout, setLayout] = useState(() => readCache(cacheKey(original, workspace, 'layout'), {})),
     [wiring, setWiring] = useState(false),
@@ -168,10 +169,7 @@ function Workbench({ original, initialCatalog, parser: initialParser, genericTri
     setFlow(id);
     setChoice({
       type: 'node',
-      id:
-        id === original.application.entry && def.workflows[id].nodes.render
-          ? 'render'
-          : def.workflows[id].entry,
+      id: def.workflows[id].entry,
     });
     setNotice('');
     showInspector(false);
@@ -293,9 +291,11 @@ function Workbench({ original, initialCatalog, parser: initialParser, genericTri
           <button className="text-directory-link" aria-label="工作空间应用" onClick={() => setModal('apps')}>
             <Layers3 size={15}/><span>工作空间应用</span>
           </button>
-          <ChevronRight size={13} /> <strong>报告助手</strong>
+          <ChevronRight size={13} /> <strong>{def.application.title || def.application.id}</strong>
         </span>
         <div className="header-actions">
+          <Act onClick={() => setModal('libraries')}>工作流库</Act>
+        <Act onClick={() => setModal('appearance')}>应用外观</Act>
           <Act className="model-control" aria-label="工作空间模型设置" title="工作空间模型设置" onClick={() => setModal('model')}>
             <Cpu size={15} /><span>模型设置</span>
           </Act>
@@ -308,7 +308,7 @@ function Workbench({ original, initialCatalog, parser: initialParser, genericTri
             onClick={() =>
               download(
                 new Blob([JSON.stringify(def, null, 2) + '\n'], { type: 'application/json' }),
-                'report-assistant.json',
+                def.application.id + '.json',
               )
             }
           >
@@ -345,7 +345,7 @@ function Workbench({ original, initialCatalog, parser: initialParser, genericTri
               <FileText size={22} />
             </span>
             <div>
-              <h1>报告助手</h1>
+              <h1>{def.application.title || def.application.id}</h1>
               <code>{def.application.id}</code>
             </div>
           </div>
@@ -497,6 +497,8 @@ function Workbench({ original, initialCatalog, parser: initialParser, genericTri
       )}
       {modal === 'model' && <WorkspaceModel workspace={workspace} close={() => setModal('')}
         apply={info => setParser({ available: true, mode: 'configured', model: info.model })} />}
+      {modal === 'libraries' && <WorkflowLibraries def={def} flow={flow} apiBase="/api" onApply={updated => change(() => updated)} close={() => setModal('')}/>}
+      {modal === 'appearance' && <PresentationEditor def={def} save={updated => change(() => updated)} close={() => setModal('')}/>}
       {modal === 'parse' && <ParseDialog workspace={workspace} definition={def} mode={parser.mode} model={parser.model} adopt={adoptParsed} close={() => setModal('')} />}
       {modal === 'apps' && <WorkspaceApps close={() => setModal('')} />}
       {modal === 'releases' && (
@@ -516,27 +518,12 @@ function Workbench({ original, initialCatalog, parser: initialParser, genericTri
           close={() => setModal('')}
         />
       )}
-      {(modal === 'start' || modal === 'existing') && (genericTrials ? (
-        <GenericTrialDialog key={modal} title={original.application.title || original.application.id} apiBase="/api"
+      {(modal === 'start' || modal === 'existing') && (
+        <GenericTrialDialog catalog={catalog} key={modal} title={original.application.title || original.application.id} apiBase="/api"
           close={() => setModal('')} savedRun={modal === 'existing' ? run : null}
           compiled={submitted.current?.compiled} definition={submitted.current?.definition}
           initialInputs={modal === 'start' ? submitted.current?.initialInputs : null} onRun={remember} />
-      ) : (
-        <RunDialog
-          key={modal}
-          close={() => setModal('')}
-          existing={modal === 'existing'}
-          savedRun={run}
-          compiled={submitted.current?.compiled}
-          initialInputs={modal === 'start' ? submitted.current?.initialInputs : null}
-          definition={submitted.current?.definition}
-          onRun={remember}
-          resources={resources}
-          workspace={workspace}
-          refresh={refreshCatalog}
-          refreshing={refreshing}
-        />
-      ))}
+      )}
     </div>
   );
 }
@@ -551,10 +538,11 @@ function App() {
       .then(setInitial)
       .catch((e) => setError(e.message));
   }, [apiBase]);
+  if (initial && !initial.definition) return <WorkspaceApps/>;
   if (initial && app && !initial.builtin) return <TextWorkbench initial={initial} apiBase={apiBase}/>;
   return initial ? (
     <Workbench original={initial.definition} initialCatalog={initial.catalog} parser={initial.parser}
-      genericTrials={initial.generic_trials} />
+      />
   ) : (
     <div className="boot" role="status">
       {error || '正在打开工作流画布…'}

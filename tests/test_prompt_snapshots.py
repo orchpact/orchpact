@@ -9,14 +9,14 @@ import unittest
 
 from orchpact.app_http import PublishedAppAPI, RequestError
 from orchpact.canvas import CanvasAPI
-from orchpact.executor import Executor
+from legacy_host import LegacyExecutor as Executor
 from orchpact.releases import Releases
 from orchpact.store import PostgresStore
 from pg_cluster import isolated_postgres
 from workspace_model_fixture import report_model
 
 
-EXAMPLE = Path(__file__).resolve().parents[1] / "examples/report-assistant"
+EXAMPLE = Path(__file__).resolve().parents[1] / "tests/fixtures/workflows/report-assistant"
 INPUTS = {"topic": "试验报告", "material": "样本共三份。", "format": "text"}
 EDITS = {"outline": "先按证据强弱分组。\n每组给出一个待核实事项。",
          "draft": "按提纲展开，并用材料中的数字支持结论。",
@@ -25,7 +25,7 @@ EDITS = {"outline": "先按证据强弱分组。\n每组给出一个待核实事
 
 class PromptSnapshotTests(unittest.TestCase):
     def setUp(self):
-        store = PostgresStore(self.enterContext(isolated_postgres()))
+        store = PostgresStore(self.enterContext(isolated_postgres(legacy_metering=True)))
         store.install()
         executor = Executor(store, {})
         self.remote = self.enterContext(report_model())

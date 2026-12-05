@@ -12,7 +12,7 @@ from orchpact.workflow_parser import parse_workflow, validate_resource_contract
 from orchpact.schema import CompileError
 
 
-EXAMPLE = Path(__file__).resolve().parents[1] / "examples/report-assistant/workflow.json"
+EXAMPLE = Path(__file__).resolve().parents[1] / "tests/fixtures/workflows/report-assistant/workflow.json"
 
 
 class WorkflowParserTests(unittest.TestCase):
@@ -45,6 +45,19 @@ class WorkflowParserTests(unittest.TestCase):
         self.assertEqual(args["description"], "把报告标题接到主题")
         self.assertEqual(args["plugins"], {})
         self.assertEqual(self.base["budget"]["max_credits"], 80)
+
+    def test_optional_plugin_can_compile_without_grant_but_must_match_an_installed_provider(self):
+        baseline = {"resources": {"writer": self.base["resources"]["writer"]}, "types": {}}
+        validate_resource_contract(self.base, baseline, self.catalog, allow_unbound_optional=True)
+        with self.assertRaises(CompileError):
+            validate_resource_contract(self.base, baseline, self.catalog)
+        word = self.base["resources"]["word"]
+        self.catalog["plugins"] = [{**word, "bindings": [], "types": {"Docx": self.base["types"]["Docx"]}}]
+        validate_resource_contract(self.base, baseline, self.catalog, allow_unbound_optional=True)
+        self.draft["resources"]["word"]["inputs"]["unknown"] = "Text"
+        with self.assertRaises(CompileError) as invalid:
+            validate_resource_contract(self.draft, baseline, self.catalog, allow_unbound_optional=True)
+        self.assertEqual(invalid.exception.diagnostic["node"], "render")
 
     def test_wrong_existing_interface_and_port_declarations_locate_plugin_call(self):
         self.draft["resources"]["word"]["interface"] = "imagined.export@8"

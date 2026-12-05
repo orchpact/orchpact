@@ -14,7 +14,7 @@ const rule = { name: '校验段落', interface: 'text.paragraphs@2', inputs: { b
   effects: ['plugin.paragraphs'], usage: 'check', bindings: ['shape'] };
 
 test('portable copies retain all their visible ports or use the full instruction canvas', () => {
-  const load = name => JSON.parse(readFileSync(new URL('../../examples/' + name + '/workflow.json', import.meta.url)));
+  const load = name => JSON.parse(readFileSync(new URL('../../tests/fixtures/workflows/' + name + '/workflow.json', import.meta.url)));
   const meeting = load('meeting-actions');
   meeting.application.id = 'workflow-copy';
   assert.equal(fitsTextCanvas(meeting), true);

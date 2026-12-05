@@ -112,6 +112,15 @@ class WorkspaceModelTests(unittest.TestCase):
         self.assertEqual([r["revision"] for r in results], [1, 1, 1])
         self.assertEqual(len(list(self.directory.iterdir())), 1)
 
+    def test_shared_host_without_private_directory_can_use_only_keyless_connections(self):
+        model = WorkspaceModels(self.store, local_secrets=False)
+        model.configure(self.workspace, endpoint=URL, model="local")
+        self.assertIsNotNone(model.author(self.workspace))
+        with self.assertRaisesRegex(ModelError, "ORCHPACT_MODEL_SECRET_DIR"):
+            model.configure(self.workspace, endpoint=URL, model="local", api_key=KEY)
+        self.save(api_key=KEY)
+        self.assertIsNone(model.author(self.workspace))
+
     def test_key_can_be_cleared_and_config_errors_never_echo_secrets(self):
         self.save(api_key=KEY)
         changed_name = self.save("new-name")

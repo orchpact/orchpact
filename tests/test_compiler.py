@@ -7,7 +7,7 @@ from orchpact.compiler import CompileError, compile_workflow
 from orchpact.review import ReviewError, validate_action
 
 
-DEFINITION = Path(__file__).resolve().parents[1] / "examples/report-assistant/workflow.json"
+DEFINITION = Path(__file__).resolve().parents[1] / "tests/fixtures/workflows/report-assistant/workflow.json"
 
 
 def edge(to, **args):

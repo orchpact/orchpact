@@ -22,7 +22,8 @@ from psycopg.conninfo import make_conninfo
 
 from orchpact.bindings import OfflineBinding
 from orchpact.compiler import compile_workflow
-from orchpact.executor import ExecutionError, Executor
+from orchpact.executor import ExecutionError
+from legacy_host import LegacyExecutor as Executor
 from orchpact.plugins import PluginCatalog
 from orchpact.store import PostgresStore
 from orchpact.workspace_plugins import WorkspacePlugins
@@ -30,7 +31,7 @@ from pg_cluster import isolated_postgres
 from plugin_fixture import installed_word
 
 
-EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "report-assistant"
+EXAMPLE = Path(__file__).resolve().parents[1] / "tests/fixtures/workflows" / "report-assistant"
 sys.path.insert(0, str(EXAMPLE))
 try:
     from offline_bindings import offline_bindings

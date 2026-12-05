@@ -1,0 +1,15 @@
+[project]
+name = "orchpact-picturebook-media"
+version = "1.0.0"
+description = "Local picture-book intake, storyboard validation and narrated MP4 rendering for Orchpact"
+requires-python = ">=3.11"
+dependencies = ["orchpact>=0.1.0.dev0,<0.2", "Pillow>=10.3,<14"]
+
+[project.entry-points."orchpact.plugins"]
+picturebook-pages = "orchpact_picturebook_media:page_plugin"
+picturebook-script = "orchpact_picturebook_media:script_plugin"
+picturebook-movie = "orchpact_picturebook_media:movie_plugin"
+
+[build-system]
+requires = ["uv_build>=0.13.6,<0.14"]
+build-backend = "uv_build"

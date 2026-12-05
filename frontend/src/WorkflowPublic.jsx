@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Act, api } from './shared.jsx';
+import { readPresentation } from './presentation.mjs';
 import WorkflowRun from './WorkflowRun.jsx';
 
 function pageLink(params = {}) {
@@ -45,11 +46,13 @@ function Inbox({ endpoint, mine }) {
 
 export default function WorkflowPublic({ endpoint }) {
   const [page, setPage] = useState(null);
+  const [theme, setTheme] = useState(null);
   const [error, setError] = useState('');
   useEffect(() => {
     const controller = new AbortController();
     async function open() {
       const meta = await api(endpoint, undefined, 'app', controller.signal);
+      const presentation = readPresentation(meta.presentation);
       const query = new URL(window.location.href).searchParams;
       const inbox = meta.uses_interactions && query.get('inbox') === '1';
       const runId = query.get('run');
@@ -59,8 +62,10 @@ export default function WorkflowPublic({ endpoint }) {
       if (runId && !requiresLink) {
         try {
           view = await api(endpoint + '/runs/' + encodeURIComponent(runId), undefined, 'app', controller.signal);
-          if (inbox && (!view.can_act || view.interaction?.actor !== 'reviewer' || view.binding?.wait_id !== query.get('wait'))) {
-            taskError = '这项待办已更新，请返回待办重新打开。';
+          const pinnedWait = query.get('wait');
+          const stale = pinnedWait !== null && (view.status !== 'waiting' || view.binding?.wait_id !== pinnedWait);
+          if (stale || (inbox && (!pinnedWait || !view.can_act || view.interaction?.actor !== 'reviewer'))) {
+            taskError = inbox ? '这项待办已更新，请返回待办重新打开。' : '这项待办已结束或已由新的候选替代。';
             view = null;
           }
         } catch (e) {
@@ -70,7 +75,7 @@ export default function WorkflowPublic({ endpoint }) {
       }
       if (!controller.signal.aborted) {
         document.title = meta.title + ' · Orchpact';
-        setPage({ meta, view, identity, requiresLink, inbox, taskError, mine: inbox ? query.get('mine') : runId });
+        setPage({ meta, presentation, view, identity, requiresLink, inbox, taskError, mine: inbox ? query.get('mine') : runId });
       }
     }
     open().catch(e => { if (!controller.signal.aborted) setError(e.message); });
@@ -85,10 +90,13 @@ export default function WorkflowPublic({ endpoint }) {
       setPage(previous => ({ ...previous, view, mine: view.run_id }));
     }
   }
-  return <>
+  const activeTheme = theme || page?.presentation.theme || 'default';
+  return <div className="runtime-shell" data-theme={activeTheme}>
     <header className="masthead"><div className="frame">
-      <picture><source media="(prefers-color-scheme: dark)" srcSet="/assets/logo-dark.svg"/>
+      <picture>{activeTheme === 'default' && <source media="(prefers-color-scheme: dark)" srcSet="/assets/logo-dark.svg"/>}
         <img src="/assets/logo.svg" alt="Orchpact · 序契" width="130" height="33"/></picture>
+      {page && <label className="runtime-theme">主题<select aria-label="主题" value={activeTheme} onChange={e => setTheme(e.target.value)}>
+        <option value="default">跟随系统</option><option value="contrast">高对比度</option></select></label>}
       {page && <span className="version">发布版本 <b>v{page.meta.version}</b></span>}
     </div></header>
     <main className="frame workflow-public">
@@ -112,10 +120,11 @@ export default function WorkflowPublic({ endpoint }) {
         {page.message && <p role="status">{page.message}</p>}
         {page.taskError && <p role="alert">{page.taskError}</p>}
         {page.inbox && !page.view ? <Inbox endpoint={endpoint} mine={page.mine}/> :
-          !page.requiresLink && <WorkflowRun endpoint={endpoint} tokenScope="app" inputs={page.meta.inputs} types={page.meta.types} labels={page.meta.input_labels}
-            actions={page.meta.actions} initial={page.view} onRun={remember}/>}
-        {!page.inbox && page.view && <a className="new-report" href={pageLink()}>开始新的运行</a>}
+          !page.requiresLink && !page.taskError && <WorkflowRun endpoint={endpoint} tokenScope="app" inputs={page.meta.inputs} types={page.meta.types} labels={page.meta.input_labels}
+            presentation={page.presentation} requirements={page.meta.requirements} actions={page.meta.actions} initial={page.view} onRun={remember}/>}
+        {page.taskError && !page.inbox && page.mine && <a className="new-run" href={pageLink({ run: page.mine })}>打开当前运行</a>}
+        {!page.inbox && page.view && <a className="new-run" href={pageLink()}>开始新的运行</a>}
       </>}
     </main>
-  </>;
+  </div>;
 }

@@ -9,13 +9,14 @@ from unittest.mock import patch
 import psycopg
 
 from orchpact.compiler import compile_workflow
-from orchpact.executor import Executor, ExecutionError
+from orchpact.executor import ExecutionError
+from legacy_host import LegacyExecutor as Executor
 from orchpact.store import PostgresStore
 from orchpact.trial_sources import trial_document
 from pg_cluster import isolated_postgres
 
 
-EXAMPLES = Path(__file__).resolve().parents[1] / 'examples'
+EXAMPLES = Path(__file__).resolve().parents[1] / 'tests/fixtures/workflows'
 ECHO = {
     'format': 'orchpact.v1', 'application': {'id': 'echo', 'entry': 'echo@1'},
     'budget': {'payer': 'instance.original_payer', 'scope': 'instance_and_descendants', 'max_credits': 1},
@@ -96,7 +97,7 @@ class FrozenTrialSourceTests(unittest.TestCase):
                 self.executor.trial_source(run_id, **(scope | wrong))
             self.assertEqual(denied.exception.code, 'not_found')
         with self.store.transaction() as conn:
-            self.store.publish(conn, self.identity['workspace_id'], self.program)
+            self.store.publish(conn, self.identity['workspace_id'], self.program, bindings={})
         published = self.executor.start_published(self.app, 1, {'text': 'reader'}, **self.identity)
         with self.assertRaises(ExecutionError) as denied:
             self.executor.trial_source(published['run_id'], **scope)

@@ -9,7 +9,7 @@ from runpy import run_path
 from threading import Thread
 
 
-EXAMPLE = Path(__file__).resolve().parents[1] / "examples/report-assistant"
+EXAMPLE = Path(__file__).resolve().parents[1] / "tests/fixtures/workflows/report-assistant"
 
 
 class FixtureHandler(BaseHTTPRequestHandler):

@@ -1,13 +1,12 @@
-# Word 导出插件
+# Word 文档插件
 
-这个独立的 Python 发行包提供 `document.word.render@1`。调用时传入非空文本 `title` 与 `body`，得到一个 `Docx` 文件。插件将标题放在首段，正文按行分段。画布预览解析同一份已保存的 DOCX。
+`orchpact-word-export` 是独立的 Python 发行包。两个入口都接收非空文本 `title`、`body`，返回带 DOCX MIME 和文件字节的 `Docx`。预览读取生成时保存的文件。
 
-`pyproject.toml` 在 `orchpact.plugins` 组注册 `word-export`。工厂 `provide()` 声明接口、输入输出类型、影响、执行函数及可选的预览函数。该实现完全在本地运行，使用 Python 标准库生成 Office Open XML 包。
+| 工作空间入口 | 接口 | 配置 |
+| --- | --- | --- |
+| `word-template` | `document.word.template@1` | 安装配置 `template` 提供 DOCX 的 `media_type` 和 base64 编码的 `data`。主文档正文或表格段落需包含 `{{title}}` 和 `{{body}}`。绑定时校验槽位。 |
+| `word-export` | `document.word.render@1` | 可零配置。生成首段为标题、正文分段的通用文档。 |
 
-在项目根目录可单独构建 wheel：
+在仓库根目录执行 `uv build --wheel plugins/word-export --out-dir artifacts/wheels`。将 wheel 安装至宿主的 Python 环境后，为报告助手所在工作空间把 `word` 别名绑定到 `word-template`，同时选择模板。更换模板会产生新的配置修订。
 
-```sh
-uv build --wheel plugins/word-export --out-dir artifacts/wheels
-```
-
-将 wheel 安装到运行 Orchpact 的 Python 环境后，在报告助手所在的工作空间把资源名 `word` 绑定到 `word-export`。宿主和其他工作空间可以各自选择是否使用它。
+这个插件使用 Python 标准库在本地处理 Office Open XML。运行时输入、恢复方式与工作流库用法见[插件契约](../README.md)。

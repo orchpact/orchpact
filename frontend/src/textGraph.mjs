@@ -1,5 +1,6 @@
 // These authoring operations edit the V1 source itself. A rule card groups its
 // CALL and exhaustive MATCH, and a revision card groups its human wait and model call.
+import { isTextModel } from './graph.mjs';
 import { compatiblePlugin, sameValue } from './pluginCatalog.mjs';
 
 export const entryId = '$input';
@@ -40,15 +41,26 @@ export function addTextNode(definition, kind, { id, prompt = '', field = 'text',
     kind === 'revision' ? [id, id + '_action', id + '_edit'] : [id];
   check(ids.every(key => !Object.hasOwn(nodes, key)), '节点标识已被使用。');
 
+  let model, modelEffects;
+  if (kind === 'model' || kind === 'revision') {
+    model = alias || Object.keys(def.resources).find(key => isTextModel(def.resources[key]));
+    if (plugin) {
+      check(plugin.bindings.includes(model) && isTextModel(plugin) && compatiblePlugin(def, model, plugin),
+        '请选择已绑定的文本模型。');
+      def.resources[model] = { kind: 'plugin', interface: plugin.interface, effects: plugin.effects, usage: plugin.usage };
+    }
+    check(isTextModel(def.resources[model]), '请先绑定文本模型，再添加模型调用。');
+    modelEffects = def.resources[model].effects;
+  }
   if (kind === 'model') {
     check(safeKey(field), '请输入有效的输出字段名。');
     check(prompt.trim(), '请填写业务提示词。');
     const type = 'Text_' + field;
     registerType(def, type, { record: { [field]: 'NonemptyText' } });
     def.prompts[id] = prompt;
-    nodes[id] = { CALL: { target: 'writer', args: { input: emptyBinding }, prompt: id,
+    nodes[id] = { CALL: { target: model, args: { input: emptyBinding }, prompt: id,
       result: { type, store: 'revision' } }, next: next() };
-    allow(flow, ['read.args', 'model.writer']);
+    allow(flow, ['read.args', ...modelEffects]);
   } else if (kind === 'return') {
     nodes[id] = { params: { value: 'NonemptyText' }, RETURN: '$value' };
   } else {
@@ -87,10 +99,10 @@ export function addTextNode(definition, kind, { id, prompt = '', field = 'text',
       const key = id + '_edit';
       def.prompts[key] = prompt;
       const args = Object.fromEntries(Object.keys(flow.inputs).map(name => [name, '$in.' + name]));
-      nodes[key] = { params: { event: 'Event<review.revise>' }, CALL: { target: 'writer', prompt: key,
+      nodes[key] = { params: { event: 'Event<review.revise>' }, CALL: { target: model, prompt: key,
         args: { ...args, original: '$event.subject.payload', note: '$event.fields.note' },
         result: { type, store: 'revision', derived_from: '$event.subject.source' } }, next: next() };
-      allow(flow, ['read.args', 'wait.owner', 'read.review_subject', 'model.writer']);
+      allow(flow, ['read.args', 'wait.owner', 'read.review_subject', ...modelEffects]);
     } else throw new Error('未知的节点类型。');
   }
   return def;
@@ -216,7 +228,7 @@ export function removeTextNode(definition, id) {
 // when its cards and ports account for every instruction and every edge binding.
 export function fitsTextCanvas(def) {
   const flow = entryFlow(def);
-  if (Object.values(flow.nodes).some(node => node.AWAIT?.interaction)) return false;
+  if (Object.values(flow.nodes).some(node => node.AWAIT?.interaction || node.AWAIT?.channel)) return false;
   if (Object.keys(def.workflows).length !== 1 || flow.output !== 'NonemptyText' ||
       Object.values(flow.inputs).some(type => !['NonemptyText', 'Text'].includes(type))) return false;
   const cards = textCards(def).filter(c => c.kind !== 'input');

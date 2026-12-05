@@ -8,7 +8,8 @@ import unittest
 from orchpact.app_http import PublishedAppAPI, RequestError, review_command
 from orchpact.canvas import CanvasAPI
 from orchpact.compiler import CompileError
-from orchpact.executor import ExecutionError, Executor
+from orchpact.executor import ExecutionError
+from legacy_host import LegacyExecutor as Executor
 from orchpact.flowfile_reader import MAX_BYTES
 from orchpact.releases import Releases
 from orchpact.store import PostgresStore
@@ -20,7 +21,7 @@ class WorkspaceApplicationTests(unittest.TestCase):
     def setUpClass(cls):
         cls.store = PostgresStore(cls.enterClassContext(isolated_postgres()))
         cls.store.install()
-        path = Path(__file__).resolve().parents[1] / "examples/report-assistant/workflow.json"
+        path = Path(__file__).resolve().parents[1] / "tests/fixtures/workflows/report-assistant/workflow.json"
         cls.builtin = json.loads(path.read_text())
 
     def setUp(self):
@@ -56,6 +57,35 @@ class WorkspaceApplicationTests(unittest.TestCase):
         with self.assertRaises(RequestError) as stale:
             self.api.dispatch("POST", self.path + "/draft", save)
         self.assertEqual(stale.exception.status, 409)
+
+    def test_empty_workspace_publishes_selected_presentation_independently_of_program(self):
+        fresh = CanvasAPI(None, self.engine, workspace_id=self.id(), actor_id="author")
+        self.assertEqual(fresh.dispatch("GET", "/api/applications"), {"applications": []})
+        self.assertIsNone(fresh.dispatch("GET", "/api/workflow")["definition"])
+        definition = fresh.dispatch("POST", "/api/applications", {"id": "text-copy", "title": "Copy"})["definition"]
+        definition["workflows"]["main@1"].update(entry="done", nodes={"done": {"RETURN": "$in.text"}})
+        digest = fresh.dispatch("POST", self.path + "/compile", {"definition": definition})["program_sha256"]
+        observed = []
+        for theme in ("contrast", "default"):
+            definition["presentation"] = {"version": 1, "theme": theme}
+            command = {"definition": definition, "program_sha256": digest, "inputs": {"text": "same"},
+                       "request_key": theme}
+            if observed:
+                with self.assertRaises(ExecutionError) as conflict:
+                    fresh.dispatch("POST", self.path + "/runs", {**command, "request_key": "contrast"})
+                self.assertEqual(conflict.exception.code, "idempotency_conflict")
+            first = fresh.dispatch("POST", self.path + "/runs", command)
+            self.assertEqual(fresh.dispatch("POST", self.path + "/runs", command), first)
+            observed.append(first["run_id"])
+        public = PublishedAppAPI(Releases(self.engine), self.engine, workspace_id=self.id(), app_id=None, form=None)
+        for version, (run, theme) in enumerate(zip(observed, ("contrast", "default")), start=1):
+            response = fresh.dispatch("POST", self.path + "/trials/" + run + "/publish",
+                                      {"confirmed": True, "program_sha256": digest})
+            self.assertEqual(response["version"], version)
+            meta = public.dispatch("GET", "/api" + response["url"], actor_id="reader")
+            self.assertEqual(meta["presentation"], {"version": 1, "theme": theme})
+            self.assertEqual(meta["program_sha256"], digest)
+            self.assertEqual(meta["inputs"], {"text": "NonemptyText"})
 
     def test_only_confirmed_trial_publishes_and_reader_gets_frozen_input_label(self):
         original = self.create()["definition"]
@@ -103,7 +133,7 @@ class WorkspaceApplicationTests(unittest.TestCase):
         self.assertEqual(review_command({**data, "kind": "supplement"}, "/actions", rules)[1]["channel"], "form")
 
     def test_import_preserves_ports_and_prompts_without_granting_a_workspace_plugin(self):
-        example = Path(__file__).resolve().parents[1] / "examples/meeting-actions"
+        example = Path(__file__).resolve().parents[1] / "tests/fixtures/workflows/meeting-actions"
         document = (example / "meeting-actions.orchflow").read_text(encoding="utf-8")
         original = json.loads((example / "workflow.json").read_bytes())
         request = {"id": "text-copy", "document": document}
@@ -123,7 +153,7 @@ class WorkspaceApplicationTests(unittest.TestCase):
         self.assertEqual(self.api.dispatch("GET", self.path + "/workflow")["revision"], 1)
 
     def test_invalid_file_creates_no_application_and_reports_its_error(self):
-        example = Path(__file__).resolve().parents[1] / "examples/meeting-actions/meeting-actions.orchflow"
+        example = Path(__file__).resolve().parents[1] / "tests/fixtures/workflows/meeting-actions/meeting-actions.orchflow"
         document = example.read_text(encoding="utf-8")
         for text, status in [("orchflow 1\n !", 422), ("字" * (MAX_BYTES // 3 + 1), 413)]:
             with self.subTest(status=status), self.assertRaises(RequestError) as invalid:

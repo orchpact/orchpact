@@ -76,20 +76,20 @@ try {
   await submit('保存配置', '/api/model');
   await button('关闭模型设置').click();
   await button('描述流程').click();
-  await button('提纲写作').click();
+  await label('流程描述').fill('先列提纲，再按提纲写报告');
   await submit('生成草稿', '/api/parse');
   await button('载入画布').click();
   const firstCompile = await submit('编译校验', '/api/compile');
   await button('运行工作流').click();
   const inputs = { topic: '回访问卷', material: '收到 17 份问卷。\n其中 5 份提到检索速度。', format: 'text' };
-  await label('报告主题').fill(inputs.topic);
-  await label('参考材料').fill(inputs.material);
-  await label('交付格式').selectOption(inputs.format);
+  await label('topic').fill(inputs.topic);
+  await label('material').fill(inputs.material);
+  await label('format').selectOption(inputs.format);
   const first = await submit('开始运行', '/api/runs');
   const a = first.body.run_id;
   assert.deepEqual(first.sent.inputs, inputs);
   assert.equal(first.body.status, 'waiting');
-  await button('关闭运行面板').click();
+  await button('关闭试运行').click();
   const oldDraft = await trace(a, 'compose');
   assert.equal(await count(), 3); // One parse, one outline and one draft.
 
@@ -108,9 +108,9 @@ try {
   await showHistory();
   await label('前一次试运行').selectOption(a);
   await testId('compare-before').getByRole('button', { name: '复用这次输入' }).click();
-  assert.equal(await label('报告主题').inputValue(), inputs.topic);
-  assert.equal(await page.getByRole('textbox', { name: '参考材料', exact: true }).inputValue(), inputs.material);
-  assert.equal(await label('交付格式').inputValue(), inputs.format);
+  assert.equal(await label('topic').inputValue(), inputs.topic);
+  assert.equal(await page.getByRole('textbox', { name: 'material', exact: true }).inputValue(), inputs.material);
+  assert.equal(await label('format').inputValue(), inputs.format);
   assert.equal(await count(), 3, 'Opening a prefilled form must be read-only.');
   const second = await submit('开始运行', '/api/runs');
   const b = second.body.run_id;
@@ -119,7 +119,7 @@ try {
   assert.deepEqual(first.sent.inputs, second.sent.inputs);
   assert.equal(second.sent.program_sha256, secondCompile.body.program_sha256);
   assert.equal(second.body.status, 'waiting');
-  await button('关闭运行面板').click();
+  await button('关闭试运行').click();
   const newDraft = await trace(b, 'compose');
   assert.deepEqual(oldDraft.inputs, newDraft.inputs);
   assert.notEqual(oldDraft.prompt, newDraft.prompt);
@@ -222,12 +222,12 @@ try {
     ]);
     assert.equal((await contract.json()).program_sha256, digestA);
     assert.equal(await count(), 5);
-    await reader.getByLabel('报告主题', { exact: true }).fill(inputs.topic);
-    await reader.getByLabel('参考材料', { exact: true }).fill(inputs.material);
-    await reader.getByRole('radio', { name: '纯文本', exact: true }).check();
+    await reader.getByLabel('topic', { exact: true }).fill(inputs.topic);
+    await reader.getByLabel('material', { exact: true }).fill(inputs.material);
+    await reader.getByLabel('format', { exact: true }).selectOption('text');
     const [preview] = await Promise.all([
       reader.waitForResponse(r => r.request().method() === 'POST' && new URL(r.url()).pathname === appPath + '/runs'),
-      reader.getByRole('button', { name: '生成初稿', exact: true }).click(),
+      reader.getByRole('button', { name: '开始运行', exact: true }).click(),
     ]);
     assert.equal(preview.status(), 200);
     assert.deepEqual((await preview.json()).candidate.source.value, oldDraft.output);

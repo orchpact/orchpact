@@ -12,13 +12,14 @@ from psycopg.types.json import Jsonb
 
 from orchpact.canvas import CanvasAPI, RequestError
 from orchpact.compiler import compile_workflow
-from orchpact.executor import ExecutionError, Executor
+from orchpact.executor import ExecutionError
+from legacy_host import LegacyExecutor as Executor
 from orchpact.machine import initialize
 from orchpact.store import PostgresStore
 from pg_cluster import isolated_postgres
 
 
-EXAMPLE = Path(__file__).resolve().parents[1] / "examples/report-assistant/workflow.json"
+EXAMPLE = Path(__file__).resolve().parents[1] / "tests/fixtures/workflows/report-assistant/workflow.json"
 INPUTS = {"topic": "试点报告", "material": "只在明确读取输入时展示的材料", "format": "text"}
 
 
@@ -49,10 +50,13 @@ class TrialHistoryStoreTests(unittest.TestCase):
         program = program or self.program
         with self.store.transaction() as conn:
             release_id = None
+            pins = {}
             if release:
-                version = self.store.publish(conn, workspace, program)["version"]
+                pins = {"writer": {"interface": "core.text", "implementation_id": "history-fixture@1",
+                                   "credits_per_call": 0}}
+                version = self.store.publish(conn, workspace, program, bindings=pins)["version"]
                 release_id = self.store.get_release(conn, workspace, program["application"]["id"], version)["release_id"]
-            self.store.create_run(conn, run_id, workspace, owner, program, {}, self.state, release_id=release_id)
+            self.store.create_run(conn, run_id, workspace, owner, program, pins, self.state, release_id=release_id)
         return run_id
 
     def test_old_rows_remain_undated_and_keyset_works_through_ties_and_new_inserts(self):

@@ -218,10 +218,14 @@ function freshName(stem, occupied) {
   return name;
 }
 
+export function isTextModel(resource) {
+  return resource?.kind === 'core.text' || resource?.interface === 'model.text.generate@1';
+}
+
 // Editing a model node owns its text. Split a shared reference before writing the new draft.
 export function setCallPrompt(def, workflow, id, text) {
   const call = def.workflows[workflow]?.nodes[id]?.CALL;
-  if (!call || def.resources[call.target]?.kind !== 'core.text')
+  if (!call || !isTextModel(def.resources[call.target]))
     throw new Error('请选择文本模型节点。');
   const prompts = def.prompts || {};
   let name = call.prompt;
@@ -281,6 +285,14 @@ export function insertCallOnEdge(def, workflow, locator, target) {
   }
   const id = freshName('call_' + target.replace(/[^A-Za-z0-9_]/g, '_'), nodes);
   const spec = { target, args: {} };
+  if (isTextModel(resource)) {
+    const type = freshName('Output_' + id, edited.types);
+    spec.result = { type, store: 'revision' };
+    edited.types[type] = { record: { text: 'NonemptyText' } };
+    spec.prompt = freshName('prompt_' + id, edited.prompts);
+    edited.prompts[spec.prompt] = '';
+    spec.args.input = '';
+  }
   nodes[id] = { params, CALL: spec, next: { to: incoming.to, args: forwarded } };
   incoming.to = id;
   incoming.args = args;
@@ -362,29 +374,12 @@ export function connectPorts(def, workflow, { source, sourceHandle, target, targ
 }
 
 // Presentation metadata for the sample. It never enters the source or execution artifact.
-const reportView = {
-  start: ['撰写初稿', 0, 0],
-  choose: ['选择交付格式', 232, 0],
-  wait_text: ['预览文本', 464, 0],
-  render: ['Word 渲染', 232, 168],
-  wait_word: ['预览 Word', 464, 168],
-  route: ['处理审核动作', 696, 80],
-  rewrite: ['修订稿件', 696, 345],
-  accept: ['确认定稿', 464, 345],
-  done: ['交付报告', 232, 345],
-};
 const operationTitles = { MATCH: '条件分支', AWAIT: '等待审核', ACCEPT: '确认候选', RETURN: '返回结果' };
 
 function positionsFor(def, workflow) {
   const flow = def.workflows[workflow],
     nodes = flow.nodes;
   const positions = new Map();
-  const sample = def.application.id === 'report-assistant' && workflow === def.application.entry;
-  if (sample) {
-    for (const [id, [, x, y]] of Object.entries(reportView)) {
-      if (Object.hasOwn(nodes, id)) positions.set(id, { x, y });
-    }
-  }
   const pending = [flow.entry, ...Object.keys(nodes)],
     order = new Set();
   // Follow successors before laying out remaining (including currently disconnected) nodes.
@@ -395,34 +390,8 @@ function positionsFor(def, workflow) {
   }
   for (const id of pending) visit(id);
   for (const id of order) {
-    if (positions.has(id)) continue;
-    if (!sample) {
-      const i = positions.size;
-      positions.set(id, { x: (i % 4) * 232, y: Math.floor(i / 4) * 168 });
-      continue;
-    }
-    const parent = Object.entries(nodes).find(([, n]) => exits(n).some(([, e]) => e.to === id))?.[0];
-    const before = positions.get(parent),
-      after = positions.get(nodes[id].next?.to);
-    const preferred =
-      before && after
-        ? { x: (before.x + after.x) / 2, y: (before.y + after.y) / 2 }
-        : before || after || { x: 0, y: 0 };
-    const occupied = [...positions.values()];
-    let best,
-      distance = Infinity;
-    // Reserve enough space for a compact card; insertion never stacks a node on top of another.
-    for (let y = 0; y <= Math.max(...occupied.map((p) => p.y), 0) + 180; y += 168) {
-      for (let x = 0; x <= Math.max(...occupied.map((p) => p.x), 0) + 232; x += 232) {
-        if (occupied.some((p) => Math.abs(p.x - x) < 200 && Math.abs(p.y - y) < 120)) continue;
-        const d = Math.hypot(x - preferred.x, y - preferred.y);
-        if (d < distance) {
-          best = { x, y };
-          distance = d;
-        }
-      }
-    }
-    positions.set(id, best);
+    const i = positions.size;
+    positions.set(id, { x: (i % 4) * 232, y: Math.floor(i / 4) * 168 });
   }
   return positions;
 }
@@ -437,14 +406,10 @@ export function graphFor(def, workflow) {
       resource = call && def.resources[call.target];
     const kind = call
       ? resource
-        ? resource.kind === 'plugin'
-          ? 'plugin'
-          : 'model'
+        ? isTextModel(resource) ? 'model' : 'plugin'
         : 'subflow'
       : op.toLowerCase();
-    const sample =
-      def.application.id === 'report-assistant' && workflow === def.application.entry && reportView[id];
-    const title = sample?.[0] || (kind === 'model' ? '文本模型' : call?.target || operationTitles[op]);
+    const title = call?.target || operationTitles[op];
     const detail =
       call?.target || node.MATCH || node.AWAIT?.subject.type || node.ACCEPT?.policy || node.RETURN;
     const inputs = Object.entries(node.params || {}).map(([name, type]) => ({

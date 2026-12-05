@@ -1,6 +1,6 @@
 [project]
 name = "orchpact"
-version = "0.1.0.dev0"
+version = "0.1.0.dev1"
 description = "A self-hosted runtime for trusted Agent workflows"
 readme = "README.md"
 requires-python = ">=3.11"

@@ -2,7 +2,6 @@
 
 from html import escape
 from http.cookies import CookieError, SimpleCookie
-from importlib.resources import files
 import re
 from urllib.parse import parse_qs, quote, urlsplit
 
@@ -10,6 +9,7 @@ import psycopg
 
 from .app_http import APP_PAGE, RequestError
 from .hosting import SESSION_LIFETIME, https_origin
+from .web_assets import assets
 
 
 def _return_path(value):
@@ -45,7 +45,7 @@ class SharedAccess:
         return cookie.value if cookie else None
 
     def _sign_in_page(self, request, target, *, error=""):
-        template = files("orchpact").joinpath("static", "canvas", "login.html").read_text(encoding="utf-8")
+        template = assets(request.server).joinpath("login.html").read_text(encoding="utf-8")
         label = "作者工作台" if self.surface == "author" else "工作空间应用"
         html = (template.replace("__SIGN_IN_LABEL__", label)
                 .replace("__SIGN_IN_ERROR__", f'<p role="alert">{escape(error)}</p>' if error else "")

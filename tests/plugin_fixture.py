@@ -4,6 +4,7 @@ from contextlib import contextmanager
 from importlib import invalidate_caches
 import os
 from pathlib import Path
+import re
 from shutil import copytree
 import subprocess
 import sys
@@ -18,6 +19,17 @@ def installed_word(*, version=None):
 
 
 @contextmanager
+def legacy_policy_installed():
+    """Make the optional legacy policy available only to tests of historical paid effects."""
+    from unittest.mock import patch
+    source = PLUGINS.parent / "compat" / "legacy-metering"
+    with installed_plugin("legacy-metering", source_dir=source) as site:
+        path = os.pathsep.join([site, os.environ["PYTHONPATH"]]) if os.getenv("PYTHONPATH") else site
+        with patch.dict(os.environ, {"PYTHONPATH": path}):
+            yield
+
+
+@contextmanager
 def installed_plugin(plugin_id, *, version=None, source_dir=None):
     """Yield a Python import target containing a real local installation of the wheel."""
     distribution = "orchpact-" + plugin_id
@@ -25,12 +37,16 @@ def installed_plugin(plugin_id, *, version=None, source_dir=None):
     with TemporaryDirectory(prefix="orchpact-plugin-test-") as directory:
         root = Path(directory)
         wheels, site = root / "wheels", root / "site"
-        source = Path(source_dir) if source_dir is not None else PLUGINS / plugin_id
+        if source_dir is None:
+            base = Path(__file__).parent / "fixtures/plugins" if plugin_id in {"action-owner-check", "picturebook-media"} else PLUGINS
+            source = base / plugin_id
+        else:
+            source = Path(source_dir)
         if version is not None:
             # Build a second genuine distribution to exercise an upgrade across restarts.
             source = Path(copytree(source, root / "source"))
             spec = source / "pyproject.toml"
-            spec.write_text(spec.read_text().replace('version = "1.0.0"', f'version = "{version}"'))
+            spec.write_text(re.sub(r'^version = "[^"]+"$', f'version = "{version}"', spec.read_text(), count=1, flags=re.M))
         env = dict(os.environ, UV_OFFLINE="1", UV_NO_PYTHON_DOWNLOADS="1", UV_CACHE_DIR=str(root / "cache"))
         for args in (
             ["uv", "build", "--no-sources", "--wheel", "--out-dir", str(wheels), str(source)],

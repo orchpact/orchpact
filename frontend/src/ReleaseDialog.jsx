@@ -11,7 +11,7 @@ export default function ReleaseDialog({ definition, compiled, appId = definition
   const [error, setError] = useState('');
   const [justPublished, setJustPublished] = useState(null);
   const digest = trial ? trial.program_sha256 : compiled?.program_sha256;
-  const current = releases.find((release) => release.program_sha256 === digest);
+  const current = releases.find((release) => release.version === justPublished);
   const visibleReleases = trial ? releases.filter((release) => release === current) : releases;
 
   useEffect(() => {

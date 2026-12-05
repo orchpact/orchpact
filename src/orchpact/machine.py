@@ -10,9 +10,12 @@ from uuid import uuid4
 from .bindings import OfflineBinding
 from .compiler import canonical_json
 from .review import ValidatedAction
+from .schema import MODEL_IMAGE_MEDIA, model_resource
 
 
 MAX_FILE_BYTES = 8 * 1024 * 1024
+MAX_FILES = 32
+MAX_FILES_BYTES = 20 * 1024 * 1024
 
 
 class ExecutionError(ValueError):
@@ -58,6 +61,17 @@ def _file_bytes(value, media):
     return raw
 
 
+def _check_files(value, media_types):
+    _require(isinstance(value, list) and 0 < len(value) <= MAX_FILES,
+             f"请选择 1 至 {MAX_FILES} 个文件。")
+    size = 0
+    for file in value:
+        _require(isinstance(file, dict) and file.get("media_type") in media_types,
+                 "文件类型须为 " + "、".join(media_types) + "。")
+        size += len(_file_bytes(file, file["media_type"]))
+        _require(size <= MAX_FILES_BYTES, "所选文件总大小超过 20 MiB。")
+
+
 def _check_value(program, value, kind, *, path=None):
     if "|" in kind:
         for alternative in kind.split("|"):
@@ -100,8 +114,14 @@ def _check_value(program, value, kind, *, path=None):
             raise ExecutionError(label + "：" + "，".join(details) + "。")
         for field, dtype in fields.items():
             _check_value(program, value[field], dtype, path=f"{label}.{field}")
+    elif "list" in declaration:
+        _require(isinstance(value, list) and len(value) <= 128, f"{path or kind}: expected at most 128 items")
+        for index, item in enumerate(value):
+            _check_value(program, item, declaration["list"], path=f"{path or kind}[{index}]")
     elif "file_media" in declaration:
         _file_bytes(value, declaration["file_media"])
+    elif "files_media" in declaration:
+        _check_files(value, declaration["files_media"])
     else:
         _require(isinstance(value, dict) and value.get("type") == kind and
                  value.get("tag") == declaration["tag"], f"expected candidate {kind}")
@@ -109,7 +129,7 @@ def _check_value(program, value, kind, *, path=None):
 
 def _data_type(program, kind):
     declaration = program["types"].get(kind, {})
-    return kind in ("Text", "NonemptyText") or bool({"record", "file_media", "enum"} & declaration.keys())
+    return kind in ("Text", "NonemptyText") or bool({"record", "file_media", "files_media", "enum", "list"} & declaration.keys())
 
 
 def _frame(program, workflow, inputs):
@@ -181,7 +201,7 @@ def _payload_bytes(program, kind, payload):
     return canonical_json(payload).encode("utf-8")
 
 
-def _wait(program, state, frame, spec, run_id):
+def _wait(program, state, frame, spec, run_id, bindings):
     subject = spec["subject"]
     kind = subject["type"]
     declaration = program["types"][kind]
@@ -198,6 +218,26 @@ def _wait(program, state, frame, spec, run_id):
                                                    "form": spec["form"]})
     if "interaction" in spec:
         state["wait"]["interaction"] = deepcopy(spec["interaction"])
+    if "channel" in spec:
+        alias = spec["channel"]
+        effects = set(program["resources"][alias]["effects"])
+        _require(all(effects <= set(selected_partition(program, f["workflow"], f["inputs"])["effects"])
+                     for f in state["stack"]), "task channel exceeds the active effect declaration")
+        provider = bindings.get(alias)
+        _require(provider is not None and provider.interface == "human.task.open@1",
+                 f"{alias}: task channel is not available")
+        interaction = spec.get("interaction", {})
+        recipient = interaction.get("role") or interaction.get("actor", "owner")
+        args = {"binding": deepcopy(binding), "recipient": recipient, "label": interaction.get("label", ""),
+                "actions": list(interaction.get("actions", program["review"]["actions"]))}
+        for name, kind in program["resources"][alias]["inputs"].items():
+            _check_value(program, args[name], kind)
+        # Local channels construct a task reference within the waiting transaction.
+        # The authenticated form and candidate remain owned by the stored wait.
+        ticket = provider.invoke(prompt=None, args=args)
+        _check_value(program, ticket, "NonemptyText")
+        state["wait"]["task"] = {"channel": alias, "reference": ticket}
+
 
 
 def resume(program, state, validated_action):
@@ -237,14 +277,17 @@ def _check_event_args(rule, args, event):
 def _resource(program, binding, frame, spec, args, location, invoke_model, trace_offline):
     alias = spec["target"]
     resource = program["resources"][alias]
-    model = resource["kind"] == "core.text"
-    interface = "core.text" if model else resource["interface"]
+    model = model_resource(resource)
+    interface = resource.get("interface", "core.text")
     _require(binding is not None and binding.interface == interface, f"{alias}: missing compatible binding")
     prompt = program["prompts"][spec["prompt"]] if model else None
     if not model:
         _require(args.keys() == resource["inputs"].keys(), f"{alias}: incorrect resource arguments")
     for name, value in args.items():
-        _check_value(program, value, "Text" if model else resource["inputs"][name])
+        if model and isinstance(value, (dict, list)):
+            _check_files(value if isinstance(value, list) else [value], MODEL_IMAGE_MEDIA)
+        else:
+            _check_value(program, value, "Text" if model else resource["inputs"][name])
     # Adapters never receive a mutable reference to the interpreter's state.
     kind = spec["result"]["type"] if model else resource["output"]
     if model and isinstance(binding, OfflineBinding) and binding.accepts_output_fields:
@@ -274,7 +317,8 @@ def _resource(program, binding, frame, spec, args, location, invoke_model, trace
         trace_offline(row["workflow"], row["node"], prompt, args, result)
     if not model:
         _require(_data_type(program, kind), "a plugin may only return data")
-        return result
+        if "result" not in spec:
+            return result
     lineage = spec["result"].get("derived_from")
     parent = _read(frame, lineage)["revision_id"] if lineage else None
     return {"$type": f"Ref<{kind}>", "revision_id": str(uuid4()), "derived_from": parent, "value": result}
@@ -322,7 +366,7 @@ def drive(program, state, bindings, run_id, *, invoke_model=None, trace_offline=
         if op == "MATCH":
             _jump(frame, row["cases"][_read(frame, spec)])
         elif op == "AWAIT":
-            _wait(program, state, frame, spec, run_id)
+            _wait(program, state, frame, spec, run_id, bindings)
         elif op == "ACCEPT":
             accepted = _accept(program, state, frame, spec)
             acceptances.append(accepted)

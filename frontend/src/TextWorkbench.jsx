@@ -2,6 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import { CircleCheck, Cpu, FileInput, GitBranch, Layers3, Link2, PackageCheck, Play, Plug, Plus, Save, Undo2, X } from 'lucide-react';
 import { Act, Mini, SelectField, api } from './shared.jsx';
 import { Modal, WorkspaceApps } from './WorkspaceApps.jsx';
+import ParseDialog from './ParseDialog.jsx';
+import WorkflowLibraries from './WorkflowLibraries.jsx';
+import PresentationEditor from './PresentationEditor.jsx';
 import WorkspacePlugins from './WorkspacePlugins.jsx';
 import WorkspaceModel from './WorkspaceModel.jsx';
 import GenericTrialDialog from './GenericTrialDialog.jsx';
@@ -9,6 +12,7 @@ import ReleaseDialog from './ReleaseDialog.jsx';
 import TrialExport from './TrialExport.jsx';
 import InstructionCanvas from './InstructionCanvas.jsx';
 import TextBoard, { cardNames } from './TextBoard.jsx';
+import { isTextModel } from './graph.mjs';
 import { addTextNode, entryFlow, entryId, fitsTextCanvas, removeTextNode, removeWire, textCards, textConnections, textRecordTypes, wireTextNodes } from './textGraph.mjs';
 import './text-workbench.css';
 
@@ -17,9 +21,15 @@ const suggestedIds = { model: 'model', rule: 'check', return: 'result', revision
 const ellipsis = (value = '') => value.slice(0, 8);
 
 function CreateNode({ def, catalog, kind, close, onAdd }) {
-  const plugins = catalog.plugins.filter(p => p.types[p.output]?.enum?.length &&
+  const modelCall = kind === 'model' || kind === 'revision';
+  const rules = catalog.plugins.filter(p => p.types[p.output]?.enum?.length &&
     Object.values(p.inputs).every(t => ['Text', 'NonemptyText'].includes(t)))
     .flatMap(plugin => plugin.bindings.map(alias => ({ alias, plugin })));
+  const models = catalog.plugins.filter(isTextModel).flatMap(plugin => plugin.bindings.map(alias => ({ alias, plugin })));
+  for (const [alias, resource] of Object.entries(def.resources)) {
+    if (resource.kind === 'core.text') models.push({ alias });
+  }
+  const plugins = modelCall ? models : rules;
   const records = textRecordTypes(def);
   let suggested = suggestedIds[kind], i = 1;
   while (Object.hasOwn(entryFlow(def).nodes, suggested)) suggested = suggestedIds[kind] + ++i;
@@ -36,14 +46,15 @@ function CreateNode({ def, catalog, kind, close, onAdd }) {
   return <Modal title={'添加' + cardNames[kind]} close={close} icon={Plus}>
     <form className="text-form" onSubmit={add}>
       <label className="field">节点标识<input autoFocus required value={id} onChange={e => setId(e.target.value)} /></label>
-      {kind === 'rule' && <SelectField label="规则插件" value={alias}
-        options={plugins.map(row => ({ value: row.alias, label: row.plugin.name + ' · ' + row.alias }))} onChange={setAlias} />}
+      {(kind === 'rule' || modelCall) && <SelectField label={modelCall ? '文本模型插件' : '规则插件'} value={alias}
+        options={plugins.map(row => ({ value: row.alias, label: (row.plugin?.name || '文本模型') + ' · ' + row.alias }))} onChange={setAlias} />}
+      {modelCall && !plugins.length && <p className="hint">请在「工作空间插件」中绑定文本模型。</p>}
       {kind === 'rule' && !plugins.length && <p className="hint">请在「工作空间插件」中绑定具有枚举输出的文本规则。</p>}
       {['rule', 'revision'].includes(kind) && <SelectField label="稿件类型" value={record} options={records} onChange={setRecord} />}
       {kind === 'model' && <label className="field">输出字段<input required value={field} onChange={e => setField(e.target.value)} /></label>}
       {['model', 'revision'].includes(kind) && <label className="field">{kind === 'model' ? '业务提示词' : '修订提示词'}
         <textarea rows={4} required value={prompt} onChange={e => setPrompt(e.target.value)} /></label>}
-      <Act className="primary" type="submit" disabled={kind === 'rule' && !alias}>添加节点</Act>
+      <Act className="primary" type="submit" disabled={(kind === 'rule' || modelCall) && !alias}>添加节点</Act>
     </form>
     {error && <p className="inline-error" role="alert">{error}</p>}
   </Modal>;
@@ -80,7 +91,7 @@ export default function TextWorkbench({ initial, apiBase }) {
   const [publishChoice, setPublishChoice] = useState(null);
   const [openedRun, setOpenedRun] = useState(null);
   const revision = useRef(initial.revision), current = useRef(def), operation = useRef(false);
-  const [compact] = useState(() => fitsTextCanvas(initial.definition));
+  const [compact, setCompact] = useState(() => fitsTextCanvas(initial.definition));
   const cards = compact ? textCards(def) : [], wires = compact ? textConnections(def) : [], flow = entryFlow(def);
   const card = cards.find(c => c.id === selected);
   const chosen = history.find(r => r.run_id === trialId);
@@ -180,6 +191,9 @@ export default function TextWorkbench({ initial, apiBase }) {
       <button className="text-directory-link" onClick={() => setModal('apps')}><Layers3 size={15}/>工作空间应用</button>
       <div className="header-actions">
         <Act onClick={() => setModal('model-settings')} aria-label="工作空间模型设置"><Cpu size={15}/>模型</Act>
+        <Act onClick={() => setModal('parse')} disabled={!initial.parser?.available && !catalog.plugins.some(p => isTextModel(p) && p.bindings.length)}>描述流程</Act>
+        <Act onClick={() => setModal('libraries')}>工作流库</Act>
+        <Act onClick={() => setModal('appearance')}>应用外观</Act>
         <Act onClick={showPlugins} aria-label="工作空间插件"><Plug size={15}/>插件</Act>
         <Act onClick={() => persist(false)} disabled={busy || !dirty}><Save size={15}/>保存草稿</Act>
         <Act onClick={() => persist(true)} disabled={busy}><CircleCheck size={15}/>编译校验</Act>
@@ -234,11 +248,22 @@ export default function TextWorkbench({ initial, apiBase }) {
     </div>
     {modal.startsWith('add-') && <CreateNode def={def} catalog={catalog} kind={modal.slice(4)} close={() => setModal('')}
       onAdd={(updated, id) => { edit(updated); setSelected(id); setModal(''); }}/>}
+    {modal === 'parse' && <ParseDialog workspace={catalog.workspace_id} definition={def} mode={initial.parser?.mode}
+      apiBase={apiBase} close={() => setModal('')} adopt={result => {
+        edit(result.definition);
+        setCompact(fitsTextCanvas(result.definition));
+        setSelected(entryId);
+        setDiagnostic(result.diagnostics?.[0] || null);
+        setError(result.diagnostics?.[0]?.message || '');
+        setModal('');
+      }}/>}
+    {modal === 'libraries' && <WorkflowLibraries def={def} apiBase={apiBase} onApply={updated => { edit(updated); setCompact(false); }} close={() => setModal('')}/>}
+      {modal === 'appearance' && <PresentationEditor def={def} save={edit} close={() => setModal('')}/>}
     {modal === 'apps' && <WorkspaceApps close={() => setModal('')}/>}
     {modal === 'plugins' && <WorkspacePlugins def={def} catalog={catalog} apiBase={apiBase} refresh={refresh} refreshing={refreshing}
       update={setCatalog} close={() => setModal('')}/>}
     {modal === 'model-settings' && <WorkspaceModel workspace={catalog.workspace_id} apply={() => {}} close={() => setModal('')}/>}
-    {(modal === 'trial' || modal === 'last-trial') && <GenericTrialDialog appId={def.application.id} title={title} apiBase={apiBase}
+    {(modal === 'trial' || modal === 'last-trial') && <GenericTrialDialog catalog={catalog} appId={def.application.id} title={title} apiBase={apiBase}
       definition={trialSource.definition} compiled={trialSource.compiled} savedRun={modal === 'last-trial' ? openedRun : null}
       close={() => setModal('')} onRun={remember}/>}
     {publishChoice && <ReleaseDialog appId={def.application.id} apiBase={apiBase} trial={publishChoice} close={() => setPublishChoice(null)}/>}

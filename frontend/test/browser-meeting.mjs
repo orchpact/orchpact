@@ -6,7 +6,11 @@ import { chromium } from 'playwright';
 const canvas = new URL(process.env.CANVAS_URL);
 const model = new URL(process.env.MODEL_FIXTURE_URL);
 for (const url of [canvas, model]) assert.equal(url.origin, 'http://127.0.0.1:' + url.port);
-const source = JSON.parse(await readFile(new URL('../../examples/meeting-actions/workflow.json', import.meta.url)));
+const source = JSON.parse(await readFile(new URL('../../tests/fixtures/workflows/meeting-actions/workflow.json', import.meta.url)));
+// The standalone package supplies the online model in this test workspace.
+delete source.budget;
+source.resources.writer = { kind: 'plugin', interface: 'model.text.generate@1', effects: ['plugin.model'], usage: 'request' };
+source.workflows['main@1'].effects.allow = source.workflows['main@1'].effects.allow.map(e => e === 'model.writer' ? 'plugin.model' : e);
 const app = source.application;
 const base = '/api/applications/' + app.id;
 const complete = '周禾整理回访记录，林青发送行动清单。';
@@ -67,6 +71,12 @@ try {
   await alias.fill('owners');
   await plugin.getByRole('button', { name: '绑定到工作空间' }).click();
   await author.getByText('已绑定 · owners', { exact: false }).waitFor();
+  const textAlias = label(author, '文本模型 资源别名');
+  const textPlugin = author.locator('section.installed-plugin').filter({ has: textAlias });
+  await textAlias.fill('writer');
+  await textPlugin.locator('select[name="config.connection"] option').nth(1).waitFor({ state: 'attached' });
+  await textPlugin.getByRole('button', { name: '绑定到工作空间' }).click();
+  await author.getByText('已绑定 · writer', { exact: false }).waitFor();
   await button(author, '关闭插件面板').click();
   async function node(tool, id, fields = {}) {
     await button(author, tool).click();
@@ -96,6 +106,13 @@ try {
   await wire('check', 'complete', 'result', 'value');
   await wire('check', 'missing', 'revision', 'source');
   await wire('revision', 'items', 'check', 'items');
+  await button(author, '应用外观').click();
+  const appearance = author.getByRole('dialog', { name: '应用外观' });
+  await appearance.getByLabel('默认主题').selectOption('contrast');
+  await appearance.getByLabel('输入表单布局').selectOption('columns');
+  await appearance.getByLabel('会议原文').selectOption('line');
+  await button(author, '应用到草稿').click();
+  source.presentation = { version: 1, layout: 'columns', theme: 'contrast', fields: { transcript: 'line' } };
   const compiled = await submit(author, '编译校验', base + '/compile');
   assert.deepEqual((await get(base + '/workflow')).definition, source, 'Canvas wires reproduce the versioned example');
   await author.reload();
@@ -121,7 +138,13 @@ try {
   const runPath = new URL('/api/apps/' + app.id + '/v/' + release.version + '/runs', release.url).pathname;
   await reader.goto(release.url);
   await reader.getByRole('heading', { name: app.title }).waitFor();
+  assert.equal(await reader.locator('.runtime-shell').getAttribute('data-theme'), 'contrast');
+  assert.equal(await reader.locator('.workflow-start-fields').getAttribute('data-layout'), 'columns');
+  assert.equal(await label(reader, '会议原文').evaluate(el => el.tagName), 'INPUT');
   await label(reader, '会议原文').fill(complete);
+  await label(reader, '主题').selectOption('default');
+  assert.equal(await reader.locator('.runtime-shell').getAttribute('data-theme'), 'default');
+  assert.equal(await label(reader, '会议原文').inputValue(), complete);
   assert.equal((await submit(reader, '开始运行', runPath)).result, expected);
   await reader.getByRole('link', { name: '开始新的运行' }).click();
   await label(reader, '会议原文').fill(missing);
@@ -243,14 +266,15 @@ app typed-intake {
 budget { payer = instance.original_payer scope = instance_and_descendants max_credits = 1 }
 type State { enum = [draft, ready] }
 type Attachment { file_media = "application/octet-stream" }
+type Pages { files_media = ["image/png", "application/pdf"] }
 type Details { record = { name = NonemptyText note = Text state = State } }
-type Intake { record = { details = Details attachment = Attachment } }
+type Intake { record = { details = Details attachment = Attachment pages = Pages } }
 flow main@1 {
   inputs = { intake = Intake mode = { enum = [check, deliver] default = deliver } }
-  output = Attachment
+  output = Intake
   effects = { allow = [read.args] }
   entry = finish
-  node finish { RETURN $in.intake.attachment }
+  node finish { RETURN $in.intake }
 }
 `);
   const fieldsBase = '/api/applications/typed-intake';
@@ -271,14 +295,24 @@ flow main@1 {
     await label(page, 'state').selectOption('ready');
     assert.equal(await label(page, '处理方式').inputValue(), 'deliver');
     await label(page, 'attachment').setInputFiles({ name: 'receipt.bin', mimeType: 'application/octet-stream', buffer: attachment });
+    await label(page, 'pages').setInputFiles(['10', '2'].map(n =>
+      ({ name: 'page' + n + '.png', mimeType: 'image/png', buffer: Buffer.from(n) })));
+    const order = page.getByRole('list', { name: '文件处理顺序' });
+    assert.match(await order.getByRole('listitem').first().innerText(), /page2\.png/);
+    await button(page, '上移 page10.png').click();
+    assert.match(await order.getByRole('listitem').first().innerText(), /page10\.png/);
   }
   await button(author, '试运行').click();
   await fillTypedForm(author);
   const fieldsTrial = await submit(author, '开始运行', fieldsBase + '/runs');
-  assert.deepEqual(fieldsTrial.result, { media_type: 'application/octet-stream', data: attachment.toString('base64') });
+  assert.deepEqual(fieldsTrial.result, {
+    details: { name: '回执内容', note: '', state: 'ready' },
+    attachment: { media_type: 'application/octet-stream', data: attachment.toString('base64') },
+    pages: ['10', '2'].map(n => ({ media_type: 'image/png', data: Buffer.from(n).toString('base64') })),
+  });
   const savedInputs = await get(fieldsBase + '/trials/' + fieldsTrial.run_id + '/inputs');
   assert.deepEqual(savedInputs.inputs, {
-    intake: { details: { name: '回执内容', note: '', state: 'ready' }, attachment: fieldsTrial.result },
+    intake: fieldsTrial.result,
     mode: 'deliver',
   });
   await button(author, '关闭试运行').click();
@@ -295,12 +329,12 @@ flow main@1 {
   await author.goto(canvas.href);
   await submit(author, '编译校验', '/api/compile');
   await button(author, '运行工作流').click();
-  await label(author, '报告主题').fill('交付回顾');
-  await author.getByRole('textbox', { name: '参考材料', exact: true }).fill('里程碑已完成。');
-  await label(author, '交付格式').selectOption('text');
+  await label(author, 'topic').fill('交付回顾');
+  await author.getByRole('textbox', { name: 'material', exact: true }).fill('里程碑已完成。');
+  await label(author, 'format').selectOption('text');
   const report = await submit(author, '开始运行', '/api/runs');
   assert.equal(report.status, 'waiting');
-  const delivery = await submit(author, '确认交付', '/api/runs/' + report.run_id + '/confirm');
+  const delivery = await submit(author, '确认定稿', '/api/runs/' + report.run_id + '/confirm');
   assert.deepEqual(delivery.candidate, report.candidate);
   assert.deepEqual(errors, []);
   console.log('PASS: blank canvas, .orchflow export and import, typed fields and file delivery, publication, and report regression.');

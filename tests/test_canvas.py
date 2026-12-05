@@ -15,7 +15,7 @@ from plugin_fixture import installed_word, word_at
 
 class CanvasContractTests(unittest.TestCase):
     def setUp(self):
-        path = Path(__file__).resolve().parents[1] / "examples/report-assistant/workflow.json"
+        path = Path(__file__).resolve().parents[1] / "tests/fixtures/workflows/report-assistant/workflow.json"
         self.source = json.loads(path.read_bytes())
         self.executor = Mock()
         self.executor.models = None

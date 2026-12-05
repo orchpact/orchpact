@@ -201,6 +201,9 @@ class _Parser:
             node["cases"] = cases
         elif opcode == "AWAIT":
             node[opcode] = {"form": self.symbol(), "subject": self.mapping()}
+            if self.word("channel"):
+                self.advance()
+                node[opcode]["channel"] = self.symbol()
             if self.word("interaction"):
                 self.advance()
                 node[opcode]["interaction"] = self.mapping()
@@ -256,23 +259,28 @@ class _Parser:
                     section[name] = self.string()
                 else:
                     section[name] = self.mapping()
-            elif kind in ("app", "budget", "review", "policies"):
+            elif kind == "use":
+                imports = source.setdefault("imports", {})
+                alias = self.key(imports)
+                imports[alias] = self.mapping()
+            elif kind in ("app", "plugin", "budget", "review", "policies", "presentation"):
                 section = "application" if kind == "app" else kind
                 if section in source:
                     raise token.error(f"duplicate declaration {kind!r}")
-                if kind == "app":
+                if kind in ("app", "plugin"):
                     name = self.symbol()
                     fields = self.mapping()
                     if "id" in fields:
-                        raise token.error("app declares its id in the header")
+                        raise token.error(f"{kind} declares its id in the header")
                     source[section] = {"id": name, **fields}
                 else:
                     source[section] = self.mapping()
             else:
                 raise token.error(f"unknown declaration {kind!r}")
-        for name in ("application", "budget"):
-            if name not in source:
-                raise self.current.error(f"missing required {name} declaration")
+        if "application" in source and "plugin" in source:
+            raise self.current.error("choose one app or plugin declaration")
+        if "application" not in source and "plugin" not in source:
+            raise self.current.error("missing required application declaration")
         if not source["workflows"]:
             raise self.current.error("expected at least one flow")
         return source

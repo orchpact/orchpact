@@ -5,7 +5,8 @@ from pathlib import Path
 import unittest
 
 from orchpact.compiler import compile_workflow
-from orchpact.executor import ExecutionError, Executor
+from orchpact.executor import ExecutionError
+from legacy_host import LegacyExecutor as Executor
 from orchpact.flowfile_reader import parse
 from orchpact.plugins import PluginCatalog
 from orchpact.store import PostgresStore
@@ -15,14 +16,14 @@ from plugin_fixture import installed_plugin
 from workspace_model_fixture import report_model
 
 
-SOURCE = Path(__file__).resolve().parents[1] / "examples/meeting-actions/workflow.json"
+SOURCE = Path(__file__).resolve().parents[1] / "tests/fixtures/workflows/meeting-actions/workflow.json"
 TRANSCRIPT = "周禾负责整理回访记录。发送行动清单的人选尚待确认。"
 
 
 class MeetingActionsTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.dsn = cls.enterClassContext(isolated_postgres())
+        cls.dsn = cls.enterClassContext(isolated_postgres(legacy_metering=True))
         PostgresStore(cls.dsn).install()
         cls.site = cls.enterClassContext(installed_plugin("action-owner-check"))
 

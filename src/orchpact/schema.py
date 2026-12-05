@@ -26,6 +26,8 @@ IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
 NAME = r"[A-Za-z][A-Za-z0-9_-]*"
 PINNED = rf"{NAME}(?:\.{NAME})*@[1-9][0-9]*"
 PATH = rf"{IDENT}(?:\.{IDENT})*"
+MEDIA_TYPE = r"[\w.+-]+/[\w.+-]+"
+MODEL_IMAGE_MEDIA = ("image/jpeg", "image/png")
 SCALARS = {"Text", "NonemptyText"}
 OPS = {"CALL", "MATCH", "AWAIT", "ACCEPT", "RETURN"}
 
@@ -79,10 +81,28 @@ def expressions(mapping, path):
         expr(value, item)
 
 
+TEXT_MODEL_INTERFACE = "model.text.generate@1"
+
+
+def require_plugin_models(source):
+    """New applications acquire model access only through installed workspace grants."""
+    resources = source.get("resources")
+    if isinstance(resources, dict):
+        for name, spec in resources.items():
+            if isinstance(spec, dict) and spec.get("kind") == "core.text":
+                raise CompileError(f"资源 {name} 使用历史接口 core.text。请声明并绑定 {TEXT_MODEL_INTERFACE} 插件。",
+                                   source_path=f"resources.{name}.kind", code="legacy_model_resource")
+
+
+def model_resource(resource):
+    return resource.get("kind") == "core.text" or (
+        resource.get("kind") == "plugin" and resource.get("interface") == TEXT_MODEL_INTERFACE)
+
+
 def validate(source: dict, *, allow_unresolved_calls=False) -> None:
     """Structural checks; an authoring preview can retain an unresolved CALL for diagnosis."""
     path = "program"
-    keys(source, path, ("format", "application", "budget", "types", "resources", "prompts", "workflows"), ("review", "policies"))
+    keys(source, path, ("format", "application", "types", "resources", "prompts", "workflows"), ("budget", "review", "policies", "presentation"))
     require(source["format"] == "orchpact.v1", "format", "unsupported source format")
     for name in ("types", "resources", "prompts", "workflows"):
         obj(source[name], name)
@@ -92,10 +112,11 @@ def validate(source: dict, *, allow_unresolved_calls=False) -> None:
     require(entry in source["workflows"], "application.entry", "unknown workflow")
     if "title" in source["application"]:
         string(source["application"]["title"], "application.title")
-    budget = source["budget"]
-    keys(budget, "budget", ("payer", "scope", "max_credits"))
-    require(budget["payer"] == "instance.original_payer" and budget["scope"] == "instance_and_descendants", "budget", "expected one original payer and shared instance budget")
-    require(type(budget["max_credits"]) is int and budget["max_credits"] > 0, "budget.max_credits", "expected positive integer credits")
+    if "budget" in source:
+        budget = source["budget"]
+        keys(budget, "budget", ("payer", "scope", "max_credits"))
+        require(budget["payer"] == "instance.original_payer" and budget["scope"] == "instance_and_descendants", "budget", "expected one original payer and shared instance budget")
+        require(type(budget["max_credits"]) is int and budget["max_credits"] > 0, "budget.max_credits", "expected positive integer credits")
     validator = _Declarations(source, allow_unresolved_calls=allow_unresolved_calls)
     validator.types()
     validator.review()
@@ -111,6 +132,18 @@ def validate(source: dict, *, allow_unresolved_calls=False) -> None:
         require(name in source["workflows"][entry]["inputs"], field, "unknown entry input")
         string(label, field)
 
+    if "presentation" in source:
+        view = source["presentation"]
+        keys(view, "presentation", ("version",), ("theme", "layout", "fields"))
+        require(type(view["version"]) is int and view["version"] == 1, "presentation.version", "unsupported view version")
+        require(view.get("theme", "default") in ("default", "contrast"), "presentation.theme", "unknown theme")
+        require(view.get("layout", "stack") in ("stack", "columns"), "presentation.layout", "unknown layout")
+        inputs = source["workflows"][entry]["inputs"]
+        for name, widget, field in named(view.get("fields", {}), "presentation.fields"):
+            require(name in inputs, field, "unknown entry input")
+            require(inputs[name] in ("Text", "NonemptyText") and widget in ("line", "multiline"),
+                    field, "expected a text input and line or multiline widget")
+
 
 class _Declarations:
     def __init__(self, source, *, allow_unresolved_calls=False):
@@ -119,6 +152,7 @@ class _Declarations:
         self.records = set()
         self.files = set()
         self.enums = set()
+        self.lists = set()
         self.candidates = set()
         self.text_records = set()
 
@@ -128,10 +162,18 @@ class _Declarations:
             obj(desc, path)
             if "record" in desc:
                 keys(desc, path, ("record",))
+                obj(desc["record"], path + ".record")
                 self.records.add(name)
+            elif "list" in desc:
+                keys(desc, path, ("list",))
+                self.lists.add(name)
             elif "file_media" in desc:
                 keys(desc, path, ("file_media",))
-                string(desc["file_media"], path, r"[\w.+-]+/[\w.+-]+")
+                string(desc["file_media"], path, MEDIA_TYPE)
+                self.files.add(name)
+            elif "files_media" in desc:
+                keys(desc, path, ("files_media",))
+                strings(desc["files_media"], path + ".files_media", pattern=MEDIA_TYPE, nonempty=True)
                 self.files.add(name)
             elif "enum" in desc:
                 keys(desc, path, ("enum",))
@@ -145,6 +187,11 @@ class _Declarations:
             if name in self.records:
                 for _, kind, field in named(desc["record"], path + ".record"):
                     self.data_type(kind, field)
+            elif name in self.lists:
+                item = string(desc["list"], path + ".list")
+                flat_record = item in self.records and all(
+                    isinstance(field, str) and field in SCALARS for field in self.s["types"][item]["record"].values())
+                require(item in SCALARS or flat_record, path + ".list", "expected text or a flat text record")
             elif name in self.candidates:
                 tag = string(desc["tag"], path + ".tag", NAME)
                 require(tag not in tags, path, "duplicate candidate tag")
@@ -154,7 +201,7 @@ class _Declarations:
 
     def data_type(self, kind, path):
         string(kind, path)
-        require(kind in SCALARS | self.records | self.files | self.enums, path, f"expected a data type, got {kind!r}")
+        require(kind in SCALARS | self.records | self.files | self.lists | self.enums, path, f"expected a data type, got {kind!r}")
 
     def reference_type(self, kind, path):
         string(kind, path)
@@ -186,7 +233,7 @@ class _Declarations:
 
     def port_type(self, kind, path):
         string(kind, path)
-        legal = SCALARS | self.records | self.files | self.candidates | self.enums
+        legal = SCALARS | self.records | self.files | self.lists | self.candidates | self.enums
         legal |= {f"Ref<{t}>" for t in self.records} | {f"Accepted<{t}>" for t in self.candidates}
         if "review" in self.s:
             legal |= {"Event<review>"} | {f"Event<review.{a}>" for a in self.s["review"]["actions"]}
@@ -228,6 +275,10 @@ class _Declarations:
             if resource.get("kind") == "core.text":
                 keys(resource, path, ("kind", "effects", "usage"))
                 minimum = {f"model.{name}"}
+            elif model_resource(resource):
+                keys(resource, path, ("kind", "interface", "effects", "usage"))
+                require(resource["usage"] == "request", path + ".usage", "expected request")
+                minimum = {"plugin.model"}
             else:
                 keys(resource, path, ("kind", "interface", "inputs", "output", "effects", "usage"), ("optional",))
                 require(resource["kind"] == "plugin", path, "unknown resource kind")
@@ -339,7 +390,15 @@ class _Declarations:
         if op == "CALL":
             self.call(body, path + ".CALL")
         elif op == "AWAIT":
-            keys(body, path, ("form", "subject"), ("interaction",))
+            keys(body, path, ("form", "subject"), ("interaction", "channel"))
+            if "channel" in body:
+                channel = string(body["channel"], path + ".channel", IDENT)
+                resource = self.s["resources"].get(channel, {})
+                require(resource.get("interface") == "human.task.open@1"
+                        and resource.get("inputs") == {"binding": "TaskBinding", "label": "Text",
+                                                       "recipient": "Text", "actions": "TaskActions"}
+                        and resource.get("output") == "NonemptyText", path + ".channel",
+                        "expected a human.task.open@1 channel binding")
             require(body["form"] == "review" and "review" in self.s, path, "unknown review form")
             if "interaction" in body:
                 self.interaction(body["interaction"], path + ".AWAIT.interaction")
@@ -376,7 +435,8 @@ class _Declarations:
         keys(body, path, ("target", "args"), ("prompt", "result"))
         alias = string(body["target"], path + ".target")
         expressions(body["args"], path + ".args")
-        if self.s["resources"].get(alias, {}).get("kind") == "core.text":
+        resource = self.s["resources"].get(alias, {})
+        if model_resource(resource):
             keys(body, path, ("target", "args", "prompt", "result"))
             require(string(body["prompt"], path) in self.s["prompts"], path, "unknown prompt")
             result = body["result"]
@@ -386,7 +446,15 @@ class _Declarations:
             if "derived_from" in result:
                 expr(result["derived_from"], path + ".result.derived_from")
         else:
-            keys(body, path, ("target", "args"))
+            if resource.get("kind") == "plugin" and "result" in body:
+                keys(body, path, ("target", "args", "result"))
+                result = body["result"]
+                keys(result, path + ".result", ("type", "store"))
+                require(result["store"] == "revision" and result["type"] == resource["output"]
+                        and result["type"] in self.records, path + ".result",
+                        "a revision must store the plugin's declared record output")
+            else:
+                keys(body, path, ("target", "args"))
             if not self.allow_unresolved_calls and alias not in self.s["workflows"] and alias not in self.s["resources"]:
                 raise CompileError(f"{path}: unknown call target {alias!r}", source_path=path + ".target",
                                    reference=alias, code="unknown_call")

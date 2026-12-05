@@ -8,13 +8,14 @@ import unittest
 from unittest.mock import patch
 
 from orchpact.canvas import CanvasAPI
-from orchpact.executor import ExecutionError, Executor
+from orchpact.executor import ExecutionError
+from legacy_host import LegacyExecutor as Executor
 from orchpact.store import PostgresStore
 from pg_cluster import isolated_postgres
 from workspace_model_fixture import report_model
 
 
-EXAMPLE = Path(__file__).resolve().parents[1] / "examples/report-assistant"
+EXAMPLE = Path(__file__).resolve().parents[1] / "tests/fixtures/workflows/report-assistant"
 INPUTS = {"topic": "样本分析", "material": "收到了三份问卷。", "format": "text"}
 OUTLINE = "  一、观察到的问题\n二、证据与待核实的结论\n"
 
@@ -22,7 +23,7 @@ OUTLINE = "  一、观察到的问题\n二、证据与待核实的结论\n"
 class TrialTraceTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.dsn = cls.enterClassContext(isolated_postgres())
+        cls.dsn = cls.enterClassContext(isolated_postgres(legacy_metering=True))
         PostgresStore(cls.dsn).install()
 
     def setUp(self):

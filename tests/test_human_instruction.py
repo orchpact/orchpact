@@ -145,7 +145,7 @@ class HumanInstructionTests(unittest.TestCase):
         self.assertEqual(state['result'], acceptance)
 
     def test_doc08_routes_only_the_approved_material_into_word(self):
-        path = Path(__file__).resolve().parents[1] / 'examples/doc08-review/doc08-review.orchflow'
+        path = Path(__file__).resolve().parents[1] / 'tests/fixtures/workflows/doc08-review/doc08-review.orchflow'
         program = compile_workflow(parse(path.read_text(encoding='utf-8')))
         state = initialize(program, {'project': '演练项目'})
         rendered = []

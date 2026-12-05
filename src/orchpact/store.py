@@ -1,18 +1,28 @@
 """PostgreSQL checkpoints, immutable previews and command receipts for the V1 executor."""
 
 import re
+from hashlib import sha256
 from contextlib import contextmanager
 
 import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
+from .compiler import canonical_json
 from .schema import IDENT
 
 
 _ALL_RELEASES = object()
 
 _SCHEMA = """
+CREATE TABLE IF NOT EXISTS orchpact_workflow_libraries (
+    workspace_id text NOT NULL,
+    package text NOT NULL,
+    digest text NOT NULL CHECK (digest COLLATE "C" ~ '^[0-9a-f]{64}$'),
+    definition jsonb NOT NULL CHECK ((definition->'plugin'->>'id' = package) IS TRUE),
+    PRIMARY KEY (workspace_id, package)
+);
+
 CREATE TABLE IF NOT EXISTS orchpact_reader_accounts (
     workspace_id text NOT NULL,
     reader_id text NOT NULL CHECK (reader_id COLLATE "C" ~ '^reader:[0-9a-f]{64}$'),
@@ -57,6 +67,16 @@ CREATE TABLE IF NOT EXISTS orchpact_plugin_bindings (
     CHECK ((manifest->>'id' = plugin_id) IS TRUE)
 );
 
+CREATE TABLE IF NOT EXISTS orchpact_plugin_configurations (
+    workspace_id text NOT NULL,
+    alias text NOT NULL,
+    implementation_id text NOT NULL,
+    revision text NOT NULL CHECK (revision ~ '^[0-9a-f]{64}$'),
+    configuration jsonb NOT NULL CHECK (jsonb_typeof(configuration) = 'object'),
+    PRIMARY KEY (workspace_id, alias, implementation_id, revision)
+);
+ALTER TABLE orchpact_plugin_bindings ADD COLUMN IF NOT EXISTS configuration_revision text;
+
 CREATE TABLE IF NOT EXISTS orchpact_releases (
     release_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     workspace_id text NOT NULL,
@@ -69,6 +89,22 @@ CREATE TABLE IF NOT EXISTS orchpact_releases (
     CHECK ((program->>'program_sha256' = program_sha256) IS TRUE),
     CHECK ((program->'application'->>'id' = app_id) IS TRUE)
 );
+
+-- A program may be published again with a different tested binding or view.
+ALTER TABLE orchpact_releases ADD COLUMN IF NOT EXISTS binding_snapshot jsonb;
+ALTER TABLE orchpact_releases ADD COLUMN IF NOT EXISTS presentation jsonb;
+ALTER TABLE orchpact_releases ADD COLUMN IF NOT EXISTS snapshot_sha256 text;
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid='orchpact_releases'::regclass
+                   AND conname='orchpact_new_release_has_bindings') THEN
+        ALTER TABLE orchpact_releases ADD CONSTRAINT orchpact_new_release_has_bindings
+            CHECK ((jsonb_typeof(binding_snapshot) = 'object') IS TRUE) NOT VALID;
+    END IF;
+END $$;
+ALTER TABLE orchpact_releases DROP CONSTRAINT IF EXISTS orchpact_releases_workspace_id_app_id_program_sha256_key;
+CREATE UNIQUE INDEX IF NOT EXISTS orchpact_release_snapshot_identity
+    ON orchpact_releases (workspace_id, app_id, snapshot_sha256);
 
 CREATE TABLE IF NOT EXISTS orchpact_runs (
     run_id uuid PRIMARY KEY,
@@ -117,6 +153,7 @@ CREATE TABLE IF NOT EXISTS orchpact_waits (
 CREATE UNIQUE INDEX IF NOT EXISTS orchpact_one_open_wait
     ON orchpact_waits (run_id) WHERE NOT closed;
 ALTER TABLE orchpact_waits ADD COLUMN IF NOT EXISTS interaction jsonb;
+ALTER TABLE orchpact_waits ADD COLUMN IF NOT EXISTS task jsonb;
 ALTER TABLE orchpact_waits ADD COLUMN IF NOT EXISTS consumed_by text
     GENERATED ALWAYS AS (event->>'actor_id') STORED;
 CREATE UNIQUE INDEX IF NOT EXISTS orchpact_wait_actor_event
@@ -172,6 +209,10 @@ BEGIN
     RAISE EXCEPTION 'immutable Orchpact record: %', TG_TABLE_NAME;
 END
 $$;
+CREATE OR REPLACE TRIGGER orchpact_frozen_plugin_configuration BEFORE UPDATE OR DELETE ON orchpact_plugin_configurations
+    FOR EACH ROW EXECUTE FUNCTION orchpact_refuse_update();
+CREATE OR REPLACE TRIGGER orchpact_frozen_workflow_library BEFORE UPDATE OR DELETE ON orchpact_workflow_libraries
+    FOR EACH ROW EXECUTE FUNCTION orchpact_refuse_update();
 CREATE OR REPLACE TRIGGER orchpact_frozen_text_model BEFORE UPDATE OR DELETE ON orchpact_text_models
     FOR EACH ROW EXECUTE FUNCTION orchpact_refuse_update();
 CREATE OR REPLACE TRIGGER orchpact_frozen_reader_account BEFORE UPDATE OR DELETE ON orchpact_reader_accounts
@@ -184,6 +225,16 @@ BEGIN
     IF NOT EXISTS (
         SELECT 1 FROM orchpact_releases p WHERE p.release_id = NEW.release_id
         AND p.workspace_id = NEW.workspace_id AND p.program = NEW.program
+        AND EXISTS (
+            SELECT FROM jsonb_array_elements(p.program->'partitions'->(p.program->'application'->>'entry')) part
+            WHERE NEW.inputs @> (part->'inputs')
+            AND NEW.bindings ?& ARRAY(SELECT jsonb_array_elements_text(part->'required_resources'))
+            AND NOT EXISTS (SELECT FROM jsonb_object_keys(NEW.bindings) AS key
+                            WHERE NOT ((part->'required_resources') ? key))
+        )
+        AND NOT EXISTS (
+            SELECT FROM jsonb_each(NEW.bindings) AS pin
+            WHERE (p.binding_snapshot -> pin.key) IS DISTINCT FROM pin.value)
     ) THEN
         RAISE EXCEPTION 'run does not match its published workflow';
     END IF;
@@ -196,7 +247,7 @@ CREATE OR REPLACE TRIGGER orchpact_frozen_run BEFORE UPDATE OF
     run_id, workspace_id, owner_id, program, trial_source, bindings, inputs, release_id, started_at ON orchpact_runs
     FOR EACH ROW EXECUTE FUNCTION orchpact_refuse_update();
 CREATE OR REPLACE TRIGGER orchpact_frozen_preview BEFORE UPDATE OF
-    run_id, wait_id, candidate_id, source_revision, payload_sha256, form, candidate, interaction ON orchpact_waits
+    run_id, wait_id, candidate_id, source_revision, payload_sha256, form, candidate, interaction, task ON orchpact_waits
     FOR EACH ROW EXECUTE FUNCTION orchpact_refuse_update();
 CREATE OR REPLACE TRIGGER orchpact_consumed_wait BEFORE UPDATE ON orchpact_waits
     FOR EACH ROW WHEN (OLD.closed) EXECUTE FUNCTION orchpact_refuse_update();
@@ -258,6 +309,9 @@ class PostgresStore:
             conn.execute(MODEL_CALLS_SCHEMA)
             conn.execute(TRIAL_TRACE_SCHEMA)
             conn.execute(HOSTING_SCHEMA)
+            if self.require_model_quota:
+                from .legacy_metering import policy
+                conn.execute(policy().SCHEMA)
 
     def lock_text_model(self, conn, workspace_id):
         conn.execute("SELECT pg_advisory_xact_lock(hashtext('orchpact.text-model'), hashtext(%s))", (workspace_id,))
@@ -341,7 +395,7 @@ class PostgresStore:
         """, (workspace_id, revision, model_id, endpoint, model, key_id)).fetchone()
 
     def plugin_bindings(self, conn, workspace_id, *, aliases=None, lock=False):
-        sql = """SELECT alias, plugin_id, implementation_id, manifest FROM orchpact_plugin_bindings
+        sql = """SELECT alias, plugin_id, implementation_id, manifest, configuration_revision FROM orchpact_plugin_bindings
                  WHERE workspace_id = %s"""
         params = [workspace_id]
         if aliases is not None:
@@ -352,36 +406,57 @@ class PostgresStore:
             sql += " FOR SHARE"
         return {row["alias"]: row for row in conn.execute(sql, params).fetchall()}
 
-    def bind_plugin(self, conn, workspace_id, alias, plugin):
+    def bind_plugin(self, conn, workspace_id, alias, plugin, *, revision=None, configuration=None):
+        if revision is not None:
+            conn.execute("""
+                INSERT INTO orchpact_plugin_configurations
+                    (workspace_id, alias, implementation_id, revision, configuration)
+                VALUES (%s, %s, %s, %s, %s) ON CONFLICT DO NOTHING
+            """, (workspace_id, alias, plugin.binding.implementation_id, revision, Jsonb(configuration)))
         conn.execute("""
-            INSERT INTO orchpact_plugin_bindings (workspace_id, alias, plugin_id, implementation_id, manifest)
-            VALUES (%s, %s, %s, %s, %s)
+            INSERT INTO orchpact_plugin_bindings
+                (workspace_id, alias, plugin_id, implementation_id, manifest, configuration_revision)
+            VALUES (%s, %s, %s, %s, %s, %s)
             ON CONFLICT (workspace_id, alias) DO UPDATE SET
                 plugin_id = EXCLUDED.plugin_id, implementation_id = EXCLUDED.implementation_id,
-                manifest = EXCLUDED.manifest
-        """, (workspace_id, alias, plugin.manifest["id"], plugin.binding.implementation_id, Jsonb(plugin.manifest)))
+                manifest = EXCLUDED.manifest, configuration_revision = EXCLUDED.configuration_revision
+        """, (workspace_id, alias, plugin.manifest["id"], plugin.binding.implementation_id,
+              Jsonb(plugin.manifest), revision))
+
+    def plugin_configuration(self, conn, workspace_id, alias, implementation_id, revision):
+        row = conn.execute("""
+            SELECT configuration FROM orchpact_plugin_configurations
+                WHERE workspace_id=%s AND alias=%s AND implementation_id=%s AND revision=%s
+        """, (workspace_id, alias, implementation_id, revision)).fetchone()
+        return row["configuration"] if row else None
 
     def unbind_plugin(self, conn, workspace_id, alias):
         return conn.execute("DELETE FROM orchpact_plugin_bindings WHERE workspace_id = %s AND alias = %s",
                             (workspace_id, alias)).rowcount == 1
 
-    def publish(self, conn, workspace_id, program):
+    def publish(self, conn, workspace_id, program, *, bindings, presentation=None):
+        if not isinstance(bindings, dict):
+            raise StoreInvariantError("A new release requires an explicit binding snapshot.")
         app_id = program["application"]["id"]
         digest = program["program_sha256"]
+        snapshot_hash = sha256(canonical_json([digest, bindings, presentation]).encode("utf-8")).hexdigest()
         # Serialize assignments per application, including a simultaneous first publication.
         conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s), hashtext(%s))", (workspace_id, app_id))
         existing = conn.execute("""
             SELECT app_id, version, program_sha256 FROM orchpact_releases
-            WHERE workspace_id = %s AND app_id = %s AND program_sha256 = %s
-        """, (workspace_id, app_id, digest)).fetchone()
+            WHERE workspace_id = %s AND app_id = %s AND snapshot_sha256 = %s
+        """, (workspace_id, app_id, snapshot_hash)).fetchone()
         if existing:
             return existing
         return conn.execute("""
-            INSERT INTO orchpact_releases (workspace_id, app_id, version, program_sha256, program)
-            SELECT %s, %s, COALESCE(MAX(version), 0) + 1, %s, %s FROM orchpact_releases
+            INSERT INTO orchpact_releases (workspace_id, app_id, version, program_sha256, program,
+                                           binding_snapshot, presentation, snapshot_sha256)
+            SELECT %s, %s, COALESCE(MAX(version), 0) + 1, %s, %s, %s, %s, %s FROM orchpact_releases
             WHERE workspace_id = %s AND app_id = %s
             RETURNING app_id, version, program_sha256
-        """, (workspace_id, app_id, digest, Jsonb(program), workspace_id, app_id)).fetchone()
+        """, (workspace_id, app_id, digest, Jsonb(program),
+              Jsonb(bindings), Jsonb(presentation) if presentation is not None else None,
+              snapshot_hash, workspace_id, app_id)).fetchone()
 
     def releases(self, conn, workspace_id, app_id):
         return conn.execute("""
@@ -391,7 +466,7 @@ class PostgresStore:
 
     def get_release(self, conn, workspace_id, app_id, version):
         return conn.execute("""
-            SELECT release_id, app_id, version, program_sha256, program FROM orchpact_releases
+            SELECT release_id, app_id, version, program_sha256, program, binding_snapshot, presentation FROM orchpact_releases
             WHERE workspace_id = %s AND app_id = %s AND version = %s
         """, (workspace_id, app_id, version)).fetchone()
 
@@ -436,16 +511,17 @@ class PostgresStore:
             raise StoreInvariantError("The preview belongs to another instance.")
         conn.execute("""
             INSERT INTO orchpact_waits
-                (run_id, wait_id, candidate_id, source_revision, payload_sha256, form, candidate, interaction)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                (run_id, wait_id, candidate_id, source_revision, payload_sha256, form, candidate, interaction, task)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
         """, (run_id, binding["wait_id"], binding["candidate_id"], Jsonb(binding["source_revision"]),
               binding["payload_sha256"], wait["form"], Jsonb(wait["candidate"]),
-              Jsonb(wait["interaction"]) if "interaction" in wait else None))
+              Jsonb(wait["interaction"]) if "interaction" in wait else None,
+              Jsonb(wait["task"]) if "task" in wait else None))
 
     def get_open_wait(self, conn, run_id):
         row = conn.execute("""
             SELECT run_id::text AS instance_id, wait_id::text, candidate_id::text,
-                   source_revision, payload_sha256, form, candidate, interaction
+                   source_revision, payload_sha256, form, candidate, interaction, task
             FROM orchpact_waits WHERE run_id = %s AND NOT closed
         """, (run_id,)).fetchone()
         if row is None:
@@ -453,9 +529,12 @@ class PostgresStore:
         form = row.pop("form")
         candidate = row.pop("candidate")
         interaction = row.pop("interaction")
+        task = row.pop("task")
         wait = {"binding": row, "form": form, "candidate": candidate}
         if interaction is not None:
             wait["interaction"] = interaction
+        if task is not None:
+            wait["task"] = task
         return wait
 
     def close_wait(self, conn, run_id, binding, validated_action, *, event_id):

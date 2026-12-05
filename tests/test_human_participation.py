@@ -7,7 +7,8 @@ from unittest.mock import patch
 
 from orchpact.bindings import OfflineBinding
 from orchpact.compiler import compile_workflow
-from orchpact.executor import ExecutionError, Executor
+from orchpact.executor import ExecutionError
+from legacy_host import LegacyExecutor as Executor
 from orchpact.flowfile_reader import parse
 from orchpact.model_calls import reconcile_model_failure
 from orchpact.store import PostgresStore
@@ -19,7 +20,7 @@ from test_human_instruction import WORKFLOW
 class HumanParticipationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.store = PostgresStore(cls.enterClassContext(isolated_postgres()))
+        cls.store = PostgresStore(cls.enterClassContext(isolated_postgres(legacy_metering=True)))
         cls.store.install()
 
     def setUp(self):
@@ -28,13 +29,17 @@ class HumanParticipationTests(unittest.TestCase):
         # Returning regenerates a private owner prompt, useful for testing what a reviewer may read.
         source["workflows"]["main@1"]["nodes"]["decide"]["cases"]["send_back"] = {"to": "write", "args": {}}
         self.program = compile_workflow(source)
-        with self.store.transaction() as conn:
-            row = self.store.publish(conn, self.ws, self.program)
-        self.release = (row["app_id"], row["version"])
         self.engine = Executor(self.store, {"writer": OfflineBinding("core.text", "fixture@1", lambda *, args, prompt: args)})
+        self.publish()
         self.run = None
         self.store.grant_role(self.ws, "owner", "operations")
         self.store.grant_role(self.ws, "reviewer", "operations")
+
+    def publish(self):
+        with self.store.transaction() as conn:
+            pins = self.engine.publication_bindings(conn, self.ws, self.program)
+            row = self.store.publish(conn, self.ws, self.program, bindings=pins)
+        self.release = row["app_id"], row["version"]
 
     def open_review(self):
         first = self.engine.start_published(*self.release, {"text": "private owner instructions"},
@@ -133,6 +138,7 @@ class HumanParticipationTests(unittest.TestCase):
         models = WorkspaceModels(self.store)
         models.configure(self.ws, endpoint="http://127.0.0.1:9999/completions", model="offline-transport")
         self.engine = Executor(self.store, {}, models=models)
+        self.publish()
         with patch.object(WorkspaceTextModel, "invoke_record", autospec=True,
                           side_effect=lambda model, **kw: kw["args"]) as provider:
             current = self.open_review()
@@ -163,12 +169,10 @@ class HumanParticipationTests(unittest.TestCase):
   node verify(done = Accepted<Candidate>, draft = Ref<Draft>) { CALL writer(body = $draft.body) prompt compose
     result { store = revision type = Draft } -> finish(done = $done)'''))
         self.program = compile_workflow(source)
-        with self.store.transaction() as conn:
-            row = self.store.publish(conn, self.ws, self.program)
-        self.release = (row["app_id"], row["version"])
         models = WorkspaceModels(self.store)
         model = models.configure(self.ws, endpoint="http://127.0.0.1:9999/completions", model="offline")
         self.engine = Executor(self.store, {}, models=models)
+        self.publish()
         verify_attempts = []
 
         def respond(model, *, prompt, args, request_key, **kwargs):

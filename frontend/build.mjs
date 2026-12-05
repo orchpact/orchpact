@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
-const outdir = path.resolve(root, '../src/orchpact/static/canvas');
+const outdir = path.resolve(root, 'src/orchpact_frontend/assets');
 const result = await build({
   absWorkingDir: root,
   entryPoints: { app: 'src/app.jsx', release: 'src/release.jsx' },

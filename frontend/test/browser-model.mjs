@@ -36,13 +36,13 @@ async function invalidStart(page, name, path) {
     button(page, name).click(),
   ]);
   assert.equal((await failed.json()).code, 'model_response_invalid');
-  await button(page, '重新生成（可能计费）').waitFor();
+  await button(page, '重新生成').waitFor();
   return failed.request().postDataJSON();
 }
 
 async function recoverStart(app, base) {
   const route = '**' + base + '/runs';
-  const rejected = await invalidStart(app, '生成初稿', base + '/runs');
+  const rejected = await invalidStart(app, '开始运行', base + '/runs');
   const keys = [];
   await app.route(route, async intercepted => {
     keys.push(intercepted.request().postDataJSON().request_key);
@@ -52,10 +52,10 @@ async function recoverStart(app, base) {
       await intercepted.abort('failed');
     } else await intercepted.continue();
   });
-  await button(app, '重新生成（可能计费）').click();
+  await button(app, '重新生成').click();
   await app.getByRole('alert').waitFor();
-  assert.equal(await button(app, '重新生成（可能计费）').count(), 0);
-  const result = await exchange(app, '生成初稿', base + '/runs');
+  assert.equal(await button(app, '重新生成').count(), 0);
+  const result = await exchange(app, '开始运行', base + '/runs');
   await app.unroute(route);
   assert.equal(keys.length, 2);
   assert.match(keys[0], /^[0-9a-f-]{36}$/i);
@@ -154,19 +154,19 @@ async function editPromptsAndRun(proposal, release) {
   }
   assert.notEqual(compiled.data.program_sha256, release.program_sha256);
   await button(author, '运行工作流').click();
-  await label(author, '报告主题').fill('提示词试运行');
-  await label(author, '参考材料').fill('记录日期并附证据。');
+  await label(author, 'topic').fill('提示词试运行');
+  await label(author, 'material').fill('记录日期并附证据。');
   const trial = await exchange(author, '开始运行', '/api/runs');
   assert.equal(trial.sent.program_sha256, compiled.data.program_sha256);
   assert.deepEqual(trial.sent.definition, compiled.sent.definition);
-  await label(author, '修改意见').fill('增加记录日期');
-  const revised = await exchange(author, '提交修改', '/api/runs/' + trial.data.run_id + '/actions');
+  await label(author, '要求修改').fill('增加记录日期');
+  const revised = await exchange(author, '要求修改', '/api/runs/' + trial.data.run_id + '/actions');
   assert.equal(revised.data.candidate.source.derived_from, trial.data.candidate.source.revision_id);
-  await label(author, '修改意见').fill('注明样本范围');
-  const again = await exchange(author, '提交修改', '/api/runs/' + trial.data.run_id + '/actions');
-  const final = await exchange(author, '确认交付', '/api/runs/' + trial.data.run_id + '/confirm');
+  await label(author, '要求修改').fill('注明样本范围');
+  const again = await exchange(author, '要求修改', '/api/runs/' + trial.data.run_id + '/actions');
+  const final = await exchange(author, '确认定稿', '/api/runs/' + trial.data.run_id + '/confirm');
   assert.deepEqual(final.data.candidate, again.data.candidate);
-  await button(author, '关闭运行面板').click();
+  await button(author, '关闭试运行').click();
   await inspectTrialTrace(trial.data.run_id, select);
   const history = await exchange(author, '应用发布', '/api/releases', 'GET');
   assert.deepEqual(history.data.releases.map(r => [r.version, r.program_sha256]), [[release.version, release.program_sha256]]);
@@ -197,7 +197,7 @@ try {
   let releasesPosted = 0;
   author.on('request', r => { if (r.method() === 'POST' && new URL(r.url()).pathname === '/api/releases') releasesPosted++; });
   await button(author, '描述流程').click();
-  await button(author, '提纲写作').click();
+  await label(author, '流程描述').fill('先列提纲，再按提纲写报告');
   const proposal = await exchange(author, '生成草稿', '/api/parse');
   assert.ok(proposal.sent.request_key);
   assert.deepEqual(proposal.data.diagnostics, []);
@@ -211,8 +211,8 @@ try {
   const rewired = (await exchange(author, '编译校验', '/api/compile')).data;
   assert.notEqual(rewired.program_sha256, proposal.data.program_sha256);
   await button(author, '运行工作流').click();
-  await label(author, '报告主题').fill(canvasTopic);
-  await label(author, '参考材料').fill('实际传递内容');
+  await label(author, 'topic').fill(canvasTopic);
+  await label(author, 'material').fill('实际传递内容');
   const rejected = await invalidStart(author, '开始运行', '/api/runs');
   await author.reload();
   assert.equal((await exchange(author, '编译校验', '/api/compile')).data.program_sha256, rewired.program_sha256);
@@ -225,24 +225,24 @@ try {
   const firstRecovery = author.waitForRequest('**/api/runs/failed-start-inputs');
   await button(author, '运行工作流').click();
   await firstRecovery;
-  await label(author, '参考材料').fill('刚刚输入的新材料');
+  await label(author, 'material').fill('刚刚输入的新材料');
   const received = author.waitForResponse('**/api/runs/failed-start-inputs');
   releaseRecovery();
   assert.equal((await (await received).json()).request_key, rejected.request_key);
-  assert.equal(await author.getByRole('textbox', { name: '参考材料', exact: true }).inputValue(), '刚刚输入的新材料');
-  assert.equal(await button(author, '重新生成（可能计费）').count(), 0);
-  await button(author, '关闭运行面板').click();
+  assert.equal(await author.getByRole('textbox', { name: 'material', exact: true }).inputValue(), '刚刚输入的新材料');
+  assert.equal(await button(author, '重新生成').count(), 0);
+  await button(author, '关闭试运行').click();
 
   // Reopening an untouched form restores all three inputs without running the model.
   await button(author, '运行工作流').click();
-  await button(author, '重新生成（可能计费）').waitFor();
-  assert.equal(await label(author, '报告主题').inputValue(), canvasTopic);
-  assert.equal(await author.getByRole('textbox', { name: '参考材料', exact: true }).inputValue(), '实际传递内容');
-  assert.equal(await label(author, '交付格式').inputValue(), rejected.inputs.format);
-  const altered = await exchange(author, '重新生成（可能计费）', '/api/runs');
+  await button(author, '重新生成').waitFor();
+  assert.equal(await label(author, 'topic').inputValue(), canvasTopic);
+  assert.equal(await author.getByRole('textbox', { name: 'material', exact: true }).inputValue(), '实际传递内容');
+  assert.equal(await label(author, 'format').inputValue(), rejected.inputs.format);
+  const altered = await exchange(author, '重新生成', '/api/runs');
   assert.notEqual(altered.sent.request_key, rejected.request_key);
   assert.equal(altered.data.candidate.payload, canvasTopic + '\n实际传递内容');
-  await button(author, '关闭运行面板').click();
+  await button(author, '关闭试运行').click();
 
   await button(author, '打开工作流 write@2').click();
   await author.locator('[data-node-id="compose"] .node-name').click();
@@ -250,13 +250,13 @@ try {
   const receipt = (await exchange(author, '编译校验', '/api/compile')).data;
   assert.equal(receipt.program_sha256, proposal.data.program_sha256);
   await button(author, '运行工作流').click();
-  await label(author, '报告主题').fill('运行时提纲');
-  await label(author, '参考材料').fill('收集了三份回访。');
+  await label(author, 'topic').fill('运行时提纲');
+  await label(author, 'material').fill('收集了三份回访。');
   const preview = await exchange(author, '开始运行', '/api/runs');
   assert.equal(preview.data.status, 'waiting');
   assert.ok(preview.data.candidate.payload.includes('提纲（模型生成）：运行时提纲'));
   assert.ok(preview.sent.request_key);
-  await button(author, '关闭运行面板').click();
+  await button(author, '关闭试运行').click();
   assert.equal(releasesPosted, 0);
   await exchange(author, '应用发布', '/api/releases', 'GET');
   const { data: release } = await exchange(author, '发布当前版本', '/api/releases');
@@ -268,19 +268,19 @@ try {
   user.on('pageerror', e => errors.push(e.message));
   await user.goto(release.url);
   const path = '/api/apps/report-assistant/v/' + release.version;
-  await label(user, '报告主题').fill(userTopic);
-  await label(user, '参考材料').fill('试点客户已完成问卷。');
+  await label(user, 'topic').fill(userTopic);
+  await label(user, 'material').fill('试点客户已完成问卷。');
   const first = await recoverStart(user, path);
   assert.equal(first.status, 'waiting');
   assert.ok(first.candidate.payload.includes('提纲（模型生成）：' + userTopic));
   await editPromptsAndRun(proposal.data.definition, release);
   assert.equal(releasesPosted, 1);
-  await label(user, '修改意见').fill('补充后续里程碑');
-  const revised = (await exchange(user, '提交修改', path + '/runs/' + first.run_id + '/actions')).data;
+  await label(user, '要求修改').fill('补充后续里程碑');
+  const revised = (await exchange(user, '要求修改', path + '/runs/' + first.run_id + '/actions')).data;
   assert.notEqual(revised.binding.candidate_id, first.binding.candidate_id);
   assert.equal(revised.candidate.source.derived_from, first.binding.source_revision);
   assert.ok(revised.candidate.payload.includes('补充后续里程碑'));
-  const final = (await exchange(user, '确认交付', path + '/runs/' + first.run_id + '/confirm')).data;
+  const final = (await exchange(user, '确认定稿', path + '/runs/' + first.run_id + '/confirm')).data;
   assert.deepEqual(final.candidate, revised.candidate);
   assert.equal(final.status, 'completed');
   assert.deepEqual(errors, []);

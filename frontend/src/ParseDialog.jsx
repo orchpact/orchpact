@@ -4,12 +4,6 @@ import { sendCommand } from './commandKey.mjs';
 import { canDrawDraft } from './graph.mjs';
 import { Act, Mini, api } from './shared.jsx';
 
-const examples = [
-  ['提纲写作', '先列提纲，再按提纲写报告'],
-  ['纯文本审核', '根据主题和材料写报告，只交付纯文本。用户预览后可以要求修改，确认后交付。'],
-  ['Word 标题接线', '生成文本或 Word 报告，Word 标题使用报告主题。'],
-];
-
 function changes(before, after, path = '') {
   if (Object.is(before, after)) return [];
   if (before && after && typeof before === 'object' && typeof after === 'object'
@@ -38,7 +32,7 @@ export function diagnosticPlace(issue) {
   return [issue.workflow, issue.node, issue.field].filter(Boolean).join('.');
 }
 
-export default function ParseDialog({ workspace, definition, mode, model, adopt, close }) {
+export default function ParseDialog({ workspace, definition, mode, model, adopt, close, apiBase = '/api' }) {
   const dialog = useRef(null);
   const [description, setDescription] = useState('');
   const [result, setResult] = useState(null);
@@ -66,8 +60,8 @@ export default function ParseDialog({ workspace, definition, mode, model, adopt,
     setResult(null);
     setError('');
     try {
-      const parsed = await sendCommand(workspace + '/parse', { description: description.trim(), definition },
-        body => api('/api/parse', body));
+      const parsed = await sendCommand(workspace + apiBase + '/parse', { description: description.trim(), definition },
+        body => api(apiBase + '/parse', body));
       if (parsed.definition && !canDrawDraft(parsed.definition, definition)) {
         setResult({ definition: null, diagnostics: [...parsed.diagnostics, { message: '生成的结构无法显示在画布上。' }] });
       } else setResult(parsed);
@@ -92,7 +86,6 @@ export default function ParseDialog({ workspace, definition, mode, model, adopt,
       </header>
       <div className="dialog-content">
         <form onSubmit={parse}>
-          {mode === 'offline' && <p className="parse-scope">离线示例支持提纲写作、文本和 Word 交付分支，以及 Word 标题的来源。</p>}
           <label className="field">
             <span>流程描述</span>
             <textarea required autoFocus disabled={working} rows={4} value={description}
@@ -100,11 +93,6 @@ export default function ParseDialog({ workspace, definition, mode, model, adopt,
               onChange={(e) => edit(e.target.value)} />
           </label>
           <div className="parse-tools">
-            <div aria-label="描述示例" className="parse-examples">
-              {examples.map(([label, text]) => (
-                <button type="button" disabled={working} key={label} onClick={() => edit(text)}>{label}</button>
-              ))}
-            </div>
             <Act type="submit" disabled={working || !description.trim()} className={candidate ? '' : 'primary'}>
               {working ? <LoaderCircle size={14} className="spin" /> : <TextCursorInput size={14} />}
               {working ? '解析中…' : '生成草稿'}

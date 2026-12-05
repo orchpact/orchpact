@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { CircleAlert, History } from 'lucide-react';
 import { api, SelectField } from './shared.jsx';
+import { isFileValue } from './workflowFields.mjs';
 
 function Ports({ values }) {
   return (
@@ -8,7 +9,8 @@ function Ports({ values }) {
       {Object.entries(values).map(([name, value]) => (
         <div key={name}>
           <dt><code>{name}</code></dt>
-          <dd><pre>{typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre></dd>
+          <dd><pre>{typeof value === 'string' ? value : JSON.stringify(value, (_, item) =>
+            isFileValue(item) ? '[' + item.media_type + ']' : item, 2)}</pre></dd>
         </div>
       ))}
     </dl>
@@ -28,7 +30,13 @@ function RecordedCall({ call }) {
         <Ports values={call.inputs} />
         {userMessage && <details className="trace-wire">
           <summary>用户消息原文</summary>
-          <pre>{userMessage.content}</pre>
+          {Array.isArray(userMessage.content) ? userMessage.content.map((part, index) => {
+            if (part.type === 'text') return <pre key={index}>{part.text}</pre>;
+            const src = part.image_url?.url;
+            if (part.type === 'image_url' && /^data:image\/(jpeg|png);base64,/.test(src))
+              return <img key={index} src={src} loading="lazy" width="180" alt={'模型输入图像（消息片段 ' + (index + 1) + '）'}/>;
+            return null;
+          }) : <pre>{userMessage.content}</pre>}
         </details>}
       </details>
       {call.raw_response != null && <details>

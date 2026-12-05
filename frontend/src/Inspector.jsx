@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ArrowUpRight, Box, ChevronRight, CircleAlert, Code2, GitFork, Plus, Settings2 } from 'lucide-react';
 import {
+  isTextModel,
   setTarget,
   setEdgeArg,
   setCallArg,
@@ -12,12 +13,14 @@ import {
 import NodeTrace from './NodeTrace.jsx';
 import { diagnosticPlace } from './ParseDialog.jsx';
 import { insertWorkspaceCall, statusLabel } from './pluginCatalog.mjs';
-import { nodeNames, kindInfo, flowLabel, nodeLabel, locName, edgeName, Act, SelectField } from './shared.jsx';
+import { kindInfo, flowLabel, nodeLabel, locName, edgeName, Act, SelectField } from './shared.jsx';
 
 function InteractionEditor({ def, flow, node, change }) {
   const wait = def.workflows[flow].nodes[node.id].AWAIT;
   const actions = def.review.actions;
   const effects = def.workflows[flow].effects.allow;
+  const channels = Object.entries(def.resources).filter(([, resource]) => resource.interface === 'human.task.open@1');
+  const waitEffects = [...new Set(['wait.owner', 'wait.reviewer', ...(def.resources[wait.channel]?.effects || [])])];
   const current = wait.interaction ?? { actor: 'owner', label: nodeLabel(node), actions: Object.keys(actions) };
   function edit(fields) {
     change(() => {
@@ -41,6 +44,15 @@ function InteractionEditor({ def, flow, node, change }) {
     <label className="field"><span>任务名称</span>
       <input value={current.label} onChange={e => edit({ label: e.target.value })} />
     </label>
+    <SelectField label="任务渠道" value={wait.channel || ''}
+      options={[{value: '', label: '仅等待工作流事件'}, ...channels.map(([alias]) => ({value: alias, label: alias}))]}
+      onChange={channel => change(() => {
+        const next = structuredClone(def);
+        const target = next.workflows[flow].nodes[node.id].AWAIT;
+        if (channel) target.channel = channel;
+        else delete target.channel;
+        return next;
+      })}/>
     <SelectField label="处理人" value={current.actor}
       options={[{ value: 'owner', label: '应用使用者' }, { value: 'reviewer', label: '独立审核员' }]}
       onChange={actor => edit(actor === 'reviewer' ? { actor, role: current.role ?? '' } : { actor })}/>
@@ -54,7 +66,7 @@ function InteractionEditor({ def, flow, node, change }) {
       </label>
     )}</fieldset>
     <details><summary>本流程的等待影响声明</summary>
-      <fieldset><legend>允许流程等待</legend>{['wait.owner', 'wait.reviewer'].map(effect =>
+      <fieldset><legend>允许流程等待</legend>{waitEffects.map(effect =>
         <label key={effect}><input type="checkbox" checked={effects.includes(effect)} onChange={e => declare(effect, e.target.checked)}/>
           <code>{effect}</code></label>)}</fieldset>
     </details>
@@ -100,7 +112,7 @@ export default function Inspector({
       <span>
         <code>{locName(e.data.locator)}</code>
         <small>
-          → {nodeNames[e.target] || e.target} · {e.target}
+          → {e.target}
         </small>
       </span>
       <ChevronRight size={13} />
@@ -128,7 +140,7 @@ export default function Inspector({
         .map((r) => ({ value: r.alias, label: r.name + ' · ' + r.alias })),
       ...Object.keys(def.workflows)
         .filter((id) => id !== flow)
-        .map((id) => ({ value: id, label: flowLabel(id) + ' · ' + id })),
+        .map((id) => ({ value: id, label: flowLabel(id) })),
     ];
     const target = callOptions.some((o) => o.value === insertTarget) ? insertTarget : callOptions[0]?.value;
     content = (
@@ -140,7 +152,7 @@ export default function Inspector({
           <div>
             <small>流程连线</small>
             <h2>
-              {nodeNames[edge.source] || edge.source} → {nodeNames[edge.target] || edge.target}
+              {edge.source} → {edge.target}
             </h2>
           </div>
         </section>
@@ -197,7 +209,7 @@ export default function Inspector({
       [kind, Icon] = kindInfo[data.kind] || ['指令', Code2];
     const call = spec.CALL,
       refs = referenceOptions(def, flow, node.id, { after: false, branch: null });
-    const isModel = call && def.resources[call.target]?.kind === 'core.text';
+    const isModel = call && isTextModel(def.resources[call.target]);
     const promptName = typeof call?.prompt === 'string' ? call.prompt : '';
     const prompt = promptName && Object.hasOwn(def.prompts || {}, promptName) ? def.prompts[promptName] : '';
     content = (

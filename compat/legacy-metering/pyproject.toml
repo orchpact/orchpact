@@ -1,0 +1,10 @@
+[project]
+name = "orchpact-legacy-metering"
+version = "1.0.0"
+description = "Optional safeguards for existing metered Orchpact runs"
+requires-python = ">=3.11"
+dependencies = ["orchpact>=0.1.0.dev1,<0.2"]
+
+[build-system]
+requires = ["uv_build>=0.13.6,<0.14"]
+build-backend = "uv_build"

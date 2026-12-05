@@ -5,7 +5,6 @@ from hashlib import sha256
 from html import escape
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from importlib.resources import files
 import json
 import re
 import secrets
@@ -25,6 +24,7 @@ from .model_calls import authoring_binding
 from .workspace_models import ModelError
 from .schema import IDENT, NAME, PINNED
 from .shared_http import SharedAccess
+from .web_assets import assets
 
 
 ASSETS = {
@@ -57,7 +57,9 @@ class CanvasAPI:
         self.generic_executor = generic_executor or executor
         self.can_manage_resources = can_manage_resources
         self.generic_trials = generic_trials
-        self.applications = Applications(executor.store, workspace_id, actor_id, definition["application"]["id"])
+        self.applications = Applications(executor.store, workspace_id, actor_id,
+                                         definition["application"]["id"] if definition else None,
+                                         validate_models=executor.validate_new_definition)
         self.draft_revision = None
 
     def for_member(self, actor_id, role):
@@ -80,25 +82,29 @@ class CanvasAPI:
         return {**release, "url": f"{self.app_origin}/apps/{release['app_id']}/v/{release['version']}"}
 
     def _resource_baseline(self):
-        if self.draft_revision is None:
+        if self.draft_revision is None and self.definition is not None:
             return self.definition
-        return {"resources": core_resources(), "types": {}}
+        legacy = core_resources()
+        return {"resources": {name: spec for name, spec in legacy.items()
+                              if self.definition and self.definition["resources"].get(name) == spec}, "types": {}}
 
     def _catalog(self):
         return self.executor.plugins.describe(self.identity["workspace_id"], self._resource_baseline())
 
-    def _check_resources(self, source):
+    def _check_resources(self, source, *, check_new_models=True):
         # Contracts shipped with the app remain compilable offline. Only new workspace aliases
         # require a catalog lookup; start always checks the binding of the selected partition.
         if not isinstance(source, dict) or not isinstance(source.get("application"), dict) or (
                 source["application"].get("id") != self.definition["application"]["id"]):
             raise RequestError(400, "请选择当前应用的工作流。")
         # A saved author draft can be incomplete. It never grants itself a new capability.
+        if check_new_models:
+            self.executor.validate_new_definition(source)
         baseline = self._resource_baseline()
         resources = source.get("resources")
         needs_catalog = isinstance(resources, dict) and resources.keys() - baseline["resources"].keys()
         catalog = self._catalog() if needs_catalog else {"plugins": [], "resources": {}}
-        validate_resource_contract(source, baseline, catalog)
+        validate_resource_contract(source, baseline, catalog, allow_unbound_optional=True)
 
     def dispatch(self, method, path, payload=None):
         path, _, query = path.partition("?")
@@ -119,9 +125,26 @@ class CanvasAPI:
                                can_manage_resources=self.can_manage_resources)
             editor.draft_revision = row["revision"]
             return editor._dispatch(method, "/api/" + suffix, query, payload)
+        if self.definition is None:
+            if (method, path) == ("GET", "/api/workflow"):
+                return {"definition": None}
+            if path not in ("/api/plugins", "/api/plugins/bind", "/api/model", "/api/libraries"):
+                raise RequestError(404, "请选择工作空间应用。")
         return self._dispatch(method, path, query, payload)
 
     def _dispatch(self, method, path, query, payload):
+        if (method, path) == ("GET", "/api/libraries"):
+            from .workflow_libraries import WorkflowLibraries
+            return {"libraries": WorkflowLibraries(self.executor.store, self.identity["workspace_id"]).list()}
+        if (method, path) == ("POST", "/api/libraries/materialize"):
+            from .workflow_libraries import WorkflowLibraries
+            fields(payload, ("definition", "package", "export", "digest"))
+            source = payload["definition"]
+            if (not isinstance(source, dict) or not isinstance(source.get("application"), dict)
+                    or source["application"].get("id") != self.definition["application"]["id"]):
+                raise RequestError(400, "请选择当前应用的工作流。")
+            libraries = WorkflowLibraries(self.executor.store, self.identity["workspace_id"])
+            return libraries.materialize(source, package=payload["package"], export=payload["export"], digest=payload["digest"])
         if (method, path) == ("GET", "/api/trials"):
             try:
                 params = parse_qs(query, keep_blank_values=True, strict_parsing=True, max_num_fields=2)
@@ -160,9 +183,9 @@ class CanvasAPI:
             return self._link(self.releases.publish_trial(publish_trial[1], digest, **self.identity,
                                                           app_id=self.definition["application"]["id"]))
         if (method, path) == ("GET", "/api/workflow"):
-            models = self.executor.models
-            settings = models.describe(self.identity["workspace_id"]) if models is not None else None
-            mode = "configured" if settings and settings["configured"] else None
+            provider = (self.executor.authoring_model(self.definition, self.identity["workspace_id"])
+                        if self.executor.models is not None else None)
+            mode = "configured" if provider else None
             if not mode and self.author_model is not None:
                 mode = "offline" if isinstance(self.author_model, OfflineBinding) else "configured"
             response = {"definition": self.definition, "catalog": self._catalog(),
@@ -189,8 +212,8 @@ class CanvasAPI:
             if (not isinstance(source, dict) or not isinstance(source.get("application"), dict)
                     or source["application"].get("id") != self.definition["application"]["id"]):
                 raise RequestError(400, "请选择当前应用的工作流。")
-            models = self.executor.models
-            configured = models.author(self.identity["workspace_id"]) if models is not None else None
+            self.executor.validate_new_definition(source)
+            configured = self.executor.authoring_model(self.definition, self.identity["workspace_id"])
             model = self.author_model
             if configured is not None:
                 model = authoring_binding(self.executor.store, configured, **self.identity, request_key=payload.get("request_key"))
@@ -202,9 +225,9 @@ class CanvasAPI:
         if (method, path) == ("POST", "/api/plugins/bind"):
             if not self.can_manage_resources:
                 raise RequestError(403, "仅工作空间管理员可以绑定插件。")
-            fields(payload, ("plugin_id", "alias"))
+            fields(payload, ("plugin_id", "alias"), ("configuration",))
             self.executor.plugins.bind(self.identity["workspace_id"], payload["alias"], payload["plugin_id"],
-                                       definition=self._resource_baseline())
+                                       definition=self._resource_baseline(), configuration=payload.get("configuration"))
             return self._catalog()
         if path == "/api/releases":
             app = self.definition["application"]["id"]
@@ -236,7 +259,8 @@ class CanvasAPI:
                                                            program_sha256=digest, request_keys=keys)
         if (method, path) == ("POST", "/api/runs"):
             fields(payload, ("definition", "program_sha256", "inputs"), ("request_key",))
-            self._check_resources(payload["definition"])
+            # Start checks new-resource admission after looking up an existing, recoverable request.
+            self._check_resources(payload["definition"], check_new_models=False)
             try:
                 result = self.executor.start_trial(payload["definition"], payload["inputs"], **self.identity,
                                                    program_sha256=payload["program_sha256"],
@@ -281,7 +305,7 @@ class LocalHandler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", referrer_policy)
         self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; "
-                         "img-src 'self' data: blob:; object-src 'none'; frame-ancestors 'none'; "
+                         "img-src 'self' data: blob:; media-src 'self' blob:; object-src 'none'; frame-ancestors 'none'; "
                          "base-uri 'none'; form-action 'self'")
         for name, value in headers:
             self.send_header(name, value)
@@ -358,8 +382,11 @@ class CanvasHandler(LocalHandler):
 
     def _handle(self, path):
         if self.command == "GET":
+            if path == "/api/session":
+                self._json(200, {"token": self.token, "surface": self.surface})
+                return
             if path == "/":
-                page = assets().joinpath("index.html").read_text(encoding="utf-8")
+                page = assets(self.server).joinpath("index.html").read_text(encoding="utf-8")
                 self._send(200, page.replace("__CANVAS_TOKEN__", self.token).encode(), "text/html; charset=utf-8")
                 return
             if APP_PAGE.fullmatch(path) and self.server.app_origin:
@@ -367,21 +394,17 @@ class CanvasHandler(LocalHandler):
                 return
             if path.startswith("/assets/") and path[8:] in ASSETS:
                 name = path[8:]
-                self._send(200, assets().joinpath(name).read_bytes(), ASSETS[name])
+                self._send(200, assets(self.server).joinpath(name).read_bytes(), ASSETS[name])
                 return
             api = self.api.for_member(*self.member) if self.member else self.api
             self._json(200, api.dispatch("GET", self.path))
             return
         # JSON escapes can expand one document byte to six. Check the decoded document separately.
-        limit = RUN_BODY_LIMIT if path.endswith("/runs") else BODY_LIMIT
+        limit = RUN_BODY_LIMIT if path.endswith(("/runs", "/plugins/bind")) else BODY_LIMIT
         if path == "/api/applications/import":
             limit = 6 * FLOWFILE_LIMIT + 4096
         api = self.api.for_member(*self.member) if self.member else self.api
         self._json(200, api.dispatch("POST", path, self._body("X-Canvas-Token", limit=limit)))
-
-
-def assets():
-    return files("orchpact").joinpath("static", "canvas")
 
 
 # Only this listener serves reader credentials, the published UI and its commands.
@@ -390,6 +413,10 @@ class PublishedHandler(LocalHandler):
     surface = "app"
     public_assets = {name: ASSETS[name] for name in ("logo.svg", "logo-dark.svg", "icon.svg")}
     public_assets.update({"release.js": ASSETS["app.js"], "release.css": ASSETS["app.css"]})
+
+    @staticmethod
+    def _reader_cookie():
+        return f"orchpact_reader={secrets.token_urlsafe(32)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000"
 
     def _reader(self):
         cookies = SimpleCookie()
@@ -404,6 +431,13 @@ class PublishedHandler(LocalHandler):
 
     def _handle(self, path):
         reader = self._reader()
+        if self.command == "GET" and path == "/api/session":
+            headers = []
+            if not reader and self.shared is None:
+                headers.append(("Set-Cookie", self._reader_cookie()))
+            data = json.dumps({"surface": self.surface, "token": self.token}).encode()
+            self._send(200, data, "application/json; charset=utf-8", headers=headers)
+            return
         if self.command == "GET":
             page = APP_PAGE.fullmatch(path)
             if page:
@@ -414,15 +448,14 @@ class PublishedHandler(LocalHandler):
                     title = release["program"]["application"].get("title", title)
                 headers = []
                 if not reader and self.shared is None:
-                    reader = secrets.token_urlsafe(32)
-                    headers.append(("Set-Cookie", f"orchpact_reader={reader}; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000"))
-                html = assets().joinpath("release.html").read_text(encoding="utf-8")
+                    headers.append(("Set-Cookie", self._reader_cookie()))
+                html = assets(self.server).joinpath("release.html").read_text(encoding="utf-8")
                 html = html.replace("__APP_TOKEN__", self.token).replace("__APP_VIEW__", "workflow" if kind == "workflow" else "custom")
                 self._send(200, html.replace("__APP_TITLE__", escape(title)).encode(), "text/html; charset=utf-8", headers=headers)
                 return
             if path.startswith("/assets/") and path[8:] in self.public_assets:
                 name = path[8:]
-                self._send(200, assets().joinpath(name).read_bytes(), self.public_assets[name])
+                self._send(200, assets(self.server).joinpath(name).read_bytes(), self.public_assets[name])
                 return
         if not path.startswith("/api/apps/"):
             raise RequestError(404, "未找到此资源。")

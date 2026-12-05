@@ -65,3 +65,6 @@
   .crumb .text-directory-link { padding:5px; }
   .crumb .text-directory-link span { display:none; }
 }
+.workspace-home { max-width: 680px; margin: 0 auto; padding: clamp(24px,6vw,68px) 24px; }
+.workspace-home h1 { margin-block: 28px 18px; font-size: 30px; }
+.workspace-home .workspace-create-mode { margin-block: 24px 12px; }

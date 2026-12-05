@@ -12,7 +12,7 @@ import psycopg
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
 from orchpact.compiler import compile_workflow
-from orchpact.executor import Executor
+from legacy_host import LegacyExecutor as Executor
 from orchpact.recovery import backup, restore
 from orchpact.releases import Releases
 from orchpact.store import PostgresStore
@@ -30,7 +30,7 @@ class PairedRecoveryTests(unittest.TestCase):
                 self.fail(message)
             self.skipTest(message)
 
-        dsn = self.enterContext(isolated_postgres())
+        dsn = self.enterContext(isolated_postgres(legacy_metering=True))
         remote = self.enterContext(report_model())
         temp = Path(self.enterContext(TemporaryDirectory()))
         store = PostgresStore(dsn)
@@ -39,7 +39,7 @@ class PairedRecoveryTests(unittest.TestCase):
         identity = {"workspace_id": "recovery-test", "actor_id": "reader"}
         models = WorkspaceModels(store, old_dir)
         models.configure("recovery-test", endpoint=remote.endpoint, model="original", api_key="offline-old-key")
-        sample = Path(__file__).resolve().parents[1] / "examples/report-assistant/workflow.json"
+        sample = Path(__file__).resolve().parents[1] / "tests/fixtures/workflows/report-assistant/workflow.json"
         definition = json.loads(sample.read_bytes())
         program = compile_workflow(definition)
         engine = Executor(store, {}, models=models)

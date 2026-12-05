@@ -1,4 +1,4 @@
-"""Workspace membership, revocable browser sessions, and provider quotas."""
+"""Workspace membership, revocable browser sessions, and workspace readiness."""
 
 from datetime import timedelta
 from hashlib import sha256
@@ -6,9 +6,6 @@ import re
 from secrets import token_urlsafe
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
-
-from .machine import ExecutionError
-
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS orchpact_members (
@@ -34,13 +31,6 @@ CREATE TABLE IF NOT EXISTS orchpact_browser_sessions (
 );
 CREATE INDEX IF NOT EXISTS orchpact_browser_sessions_member
     ON orchpact_browser_sessions (workspace_id, principal_id) WHERE revoked_at IS NULL;
-CREATE TABLE IF NOT EXISTS orchpact_workspace_quotas (
-    workspace_id text PRIMARY KEY,
-    credit_limit bigint NOT NULL CHECK (credit_limit >= 0)
-);
-CREATE INDEX IF NOT EXISTS orchpact_model_calls_workspace_usage
-    ON orchpact_model_calls (workspace_id)
-    WHERE failure_code IS DISTINCT FROM 'model_request_rejected';
 """
 
 _WORKSPACE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
@@ -65,25 +55,6 @@ def _digest(secret):
 
 def _usable(surface, role):
     return role is not None and (surface == "app" or role in ("author", "admin"))
-
-
-def _usage(conn, workspace):
-    return conn.execute("""
-        SELECT count(*) AS credits FROM orchpact_model_calls
-        WHERE workspace_id=%s AND failure_code IS DISTINCT FROM 'model_request_rejected'
-    """, (workspace,)).fetchone()["credits"]
-
-
-def reserve_workspace_credit(conn, workspace, *, required):
-    # The reservation is inserted in this same transaction. Counting under the quota lock
-    # covers independent runs and author calls and keeps unknown effects reserved.
-    limit = conn.execute("""
-        SELECT credit_limit FROM orchpact_workspace_quotas WHERE workspace_id=%s FOR UPDATE
-    """, (workspace,)).fetchone()
-    if limit is None and required:
-        raise ExecutionError("工作空间尚未配置累计模型调用额度。", code="workspace_quota_required")
-    if limit is not None and _usage(conn, workspace) >= limit["credit_limit"]:
-        raise ExecutionError("此工作空间的累计模型调用额度已用完。", code="workspace_quota_exceeded")
 
 
 def https_origin(value):
@@ -208,21 +179,13 @@ class WorkspaceAccess:
             """, (self.workspace,)).rowcount
 
     def quota(self, credits=None):
-        if credits is not None and (type(credits) is not int or not 0 <= credits < 2**63):
-            raise ValueError("累计额度须为非负整数。")
-        with self.store.transaction() as conn:
-            if credits is not None:
-                conn.execute("""
-                    INSERT INTO orchpact_workspace_quotas (workspace_id, credit_limit) VALUES (%s,%s)
-                    ON CONFLICT (workspace_id) DO UPDATE SET credit_limit=EXCLUDED.credit_limit
-                """, (self.workspace, credits))
-            row = conn.execute("""
-                SELECT credit_limit FROM orchpact_workspace_quotas WHERE workspace_id=%s FOR SHARE
-            """, (self.workspace,)).fetchone()
-            return {"credit_limit": row["credit_limit"] if row else None, "used_credits": _usage(conn, self.workspace)}
+        from .legacy_metering import policy
+        return policy().quota(self.store, self.workspace, credits)
 
     def ready(self):
         with self.store.transaction() as conn:
+            if not self.store.require_model_quota:
+                return conn.execute("SELECT to_regclass('orchpact_runs') IS NOT NULL AS ready").fetchone()["ready"]
             return conn.execute("""
                 SELECT 1 FROM orchpact_workspace_quotas WHERE workspace_id=%s
             """, (self.workspace,)).fetchone() is not None

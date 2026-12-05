@@ -11,7 +11,7 @@ from unittest.mock import patch
 from orchpact.compiler import CompileError, compile_workflow
 
 
-EXAMPLE = Path(__file__).resolve().parents[1] / "examples/report-assistant/workflow.json"
+EXAMPLE = Path(__file__).resolve().parents[1] / "tests/fixtures/workflows/report-assistant/workflow.json"
 
 
 class CompilationTests(unittest.TestCase):

@@ -4,7 +4,7 @@ from copy import deepcopy
 import json
 
 from .compiler import CompileError, check_analysis_size, compilation_receipt, compile_workflow
-from .schema import validate
+from .schema import TEXT_MODEL_INTERFACE, model_resource, validate
 from .machine import ExecutionError
 
 
@@ -19,7 +19,9 @@ PARSER_PROMPT = (
     'B 声明 params 为 {"outline":"NonemptyText"}，在自己的 CALL.args 里用 "$outline" 读取该值。'
     "节点名称用所在工作流的实际名称，工作流 entry 指向第一步。"
     "使用 CALL、MATCH、AWAIT、ACCEPT、RETURN 和具名端口引用。保留应用输入、交付格式对应的已验收输出、"
-    "修订事件与候选绑定、工作流影响上限和原付款人。可以缩小已有格式选择。"
+    "修订事件与候选绑定、工作流影响上限。可以缩小已有格式选择。"
+    "对于 model.text.generate@1 文本模型插件，资源声明使用 kind、interface、effects 和 usage，"
+    "每条 CALL 单独指定 args、prompt 和产生记录修订的 result。安装配置不属于运行时入参。"
     '插件只能使用 baseline 中已声明的接口或 plugins 中的真实绑定。若无法满足描述，只返回 {"unsupported":"原因"}。'
     "无需执行、安装、发布或确认任何操作。"
 )
@@ -29,9 +31,15 @@ MAX_SOURCE_BYTES = 2 * 1024 * 1024
 
 
 def _bound_plugins(catalog):
-    fields = ("interface", "inputs", "output", "types", "effects", "usage")
-    return {alias: {k: plugin[k] for k in fields} for plugin in catalog["plugins"]
-            for alias in plugin["bindings"] if catalog["resources"].get(alias, {}).get("status") == "bound"}
+    bound = {}
+    for plugin in catalog["plugins"]:
+        fields = ("interface", "effects", "usage")
+        if plugin["interface"] != TEXT_MODEL_INTERFACE:
+            fields += ("inputs", "output", "types")
+        for alias in plugin["bindings"]:
+            if catalog["resources"].get(alias, {}).get("status") == "bound":
+                bound[alias] = {key: plugin[key] for key in fields}
+    return bound
 
 
 def _call_at(source, target):
@@ -58,6 +66,8 @@ def _resources(source, baseline, bound):
                             f"资源 {alias} 未在应用契约中声明，工作空间也没有该别名的绑定。")
         expected = original if original is not None else {"kind": "plugin", **bound[alias]}
         for key in ("kind", "interface", "inputs", "output", "usage", "effects"):
+            if model_resource(expected) and key in ("inputs", "output"):
+                continue
             actual, allowed = spec.get(key), expected.get(key)
             if key == "effects":
                 matches = set(actual) == set(allowed)
@@ -70,7 +80,7 @@ def _resources(source, baseline, bound):
                                 if actual.get(name) != allowed.get(name))
                     field = "inputs." + port
                 _resource_error(source, alias, field, f"资源 {alias} 的 {field} 与已知契约不符，预期 {allowed}，收到 {actual}。")
-        if expected["kind"] == "plugin":
+        if expected["kind"] == "plugin" and not model_resource(expected):
             # Validate every nominal type reachable from the installed or declared interface.
             types = baseline["types"] if original is not None else bound[alias]["types"]
             pending = [*expected["inputs"].values(), expected["output"]]
@@ -86,10 +96,26 @@ def _resources(source, baseline, bound):
                 pending.extend(types[name].get("record", {}).values())
 
 
-def validate_resource_contract(definition, baseline, catalog):
+def validate_resource_contract(definition, baseline, catalog, *, allow_unbound_optional=False):
     """Check authored resources against host declarations and workspace bindings before compiling."""
     validate(definition)
-    _resources(definition, baseline, _bound_plugins(catalog))
+    bound = _bound_plugins(catalog)
+    if allow_unbound_optional:
+        # A declaration is portable. The executor obtains authority separately for the selected branch.
+        from .plugins import compatible
+        optional = {}
+        for name, item in definition["resources"].items():
+            if (item["kind"] != "plugin" or not item.get("optional") or name in baseline["resources"] or
+                    name in bound or catalog["resources"].get(name, {}).get("status", "unbound") != "unbound"):
+                continue
+            matches = [plugin for plugin in catalog["plugins"] if plugin["interface"] == item["interface"]]
+            if matches and not any(compatible(plugin, item, definition["types"]) for plugin in matches):
+                _resource_error(definition, name, "interface", f"可选资源 {name} 的端口或影响与已安装插件不兼容。")
+            optional[name] = item
+        if optional:
+            baseline = {"resources": {**baseline["resources"], **optional},
+                        "types": {**definition["types"], **baseline["types"]}}
+    _resources(definition, baseline, bound)
 
 
 def _ensure(condition, path, message):
@@ -99,7 +125,11 @@ def _ensure(condition, path, message):
 
 def _author_contract(source, base, bound):
     _ensure(source["application"]["id"] == base["application"]["id"], "application.id", "草稿必须属于当前应用。")
-    _ensure(source["budget"]["max_credits"] <= base["budget"]["max_credits"], "budget.max_credits", "草稿超过原付款人的预算。")
+    if "budget" in base:
+        _ensure("budget" in source and source["budget"]["max_credits"] <= base["budget"]["max_credits"],
+                "budget.max_credits", "草稿必须保留原付款人的预算限制。")
+    else:
+        _ensure("budget" not in source, "budget", "生成的草稿不能自行添加计费约束。")
     review, expected_review = source.get("review", {}), base.get("review", {})
     same_review = all(review.get(k) == expected_review.get(k) for k in ("actor", "actions", "bind"))
     _ensure(same_review and set(review.get("subjects", ())) <= set(expected_review.get("subjects", ())), "review",
